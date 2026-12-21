@@ -8,6 +8,7 @@ import { apiTokenRoutes } from './modules/api-tokens/routes'
 import { diagramRoutes } from './modules/api/routes'
 import { mcpRoutes } from './modules/mcp/routes'
 import { oauthRoutes, wellKnownRoutes } from './modules/mcp/oauth-routes'
+import { d1Storage } from './storage'
 
 type Bindings = {
   DB: D1Database
@@ -18,6 +19,7 @@ type Bindings = {
   BETTER_AUTH_URL: string
   GOOGLE_CLIENT_ID: string
   GOOGLE_CLIENT_SECRET: string
+  SIGNUP_ENABLED?: string
 }
 
 type Variables = {
@@ -85,4 +87,9 @@ app.route('/api/v1', diagramRoutes)
 app.route('/api/mcp', mcpRoutes)
 app.route('/oauth', oauthRoutes)
 
-export default app
+// Drawings are stored in D1 (see ./storage) so the app needs no R2 bucket.
+export default {
+  fetch(request: Request, env: Bindings, ctx: ExecutionContext) {
+    return app.fetch(request, { ...env, STORAGE: d1Storage(env.DB) as unknown as R2Bucket }, ctx)
+  },
+}

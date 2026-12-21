@@ -1,5 +1,14 @@
 # FlareDraw
 
+> **This fork** runs on the Cloudflare **free plan**:
+> - Drawings are stored in **D1** (`src/server/storage.ts`), so no R2 bucket or card is needed. One drawing can be up to 2 MB.
+> - Login is **email and password** (no Google Cloud setup). Only `@contentstudio.io` and `@d4interactive.io` emails can hold an account (`src/server/modules/auth/index.ts`).
+> - Passwords use PBKDF2 through WebCrypto, which fits the free plan's CPU limit.
+>
+> **Deploy:** `npx wrangler d1 create <db-name>`, put the id in `wrangler.jsonc`, run `npx wrangler d1 migrations apply <db-name> --remote`, set the `BETTER_AUTH_SECRET` and `BETTER_AUTH_URL` secrets, then `npx vite build && npx wrangler deploy`.
+>
+> **Accounts:** sign-up is off. To add a person, deploy once with `--var SIGNUP_ENABLED:true`, create the account with `POST /api/auth/sign-up/email` (`{email, password, name}`), then deploy again without the flag.
+
 Excalidraw on Cloudflare. A self-hosted drawing and diagramming tool powered by the [@excalidraw/excalidraw](https://www.npmjs.com/package/@excalidraw/excalidraw) npm package, running entirely on Cloudflare Workers.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/jezweb/flaredraw)

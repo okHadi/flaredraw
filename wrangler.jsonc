@@ -1,6 +1,5 @@
 {
-  "name": "flaredraw",
-  "account_id": "0460574641fdbb98159c98ebf593e2bd",
+  "name": "boards",
   "compatibility_date": "2026-03-01",
   "compatibility_flags": ["nodejs_compat"],
   "main": "./src/server/index.ts",
@@ -14,24 +13,12 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "flaredraw-db",
-      "database_id": "679c2d57-5374-4349-b0e4-7542fcab6d0e",
+      "database_name": "boards-db",
+      "database_id": "2a8fc7f7-66fa-41c1-b3d4-ae6da4b5690a",
       "migrations_dir": "drizzle"
     }
   ],
-  "r2_buckets": [
-    {
-      "binding": "STORAGE",
-      "bucket_name": "flaredraw-storage"
-    }
-  ],
-  "ai": {
-    "binding": "AI"
-  },
-  "browser": {
-    "binding": "BROWSER"
-  },
-  "routes": [
-    { "pattern": "draw.flared.au", "custom_domain": true }
-  ]
+  "vars": {
+    "SIGNUP_ENABLED": "false"
+  }
 }
