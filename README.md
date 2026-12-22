@@ -22,7 +22,7 @@ Excalidraw on Cloudflare. A self-hosted drawing and diagramming tool powered by 
 
 ## Team features
 
-**Organization.** The first visitor sets up the organization with their own email and password. The owner and admins invite people on the Team page. The app sends no email: you get a link to pass on. It works once, for that email, for 7 days. Inviting the same email again replaces the link. Removing a person signs them out everywhere and moves their boards to the owner.
+**Organization.** The first visitor sets up the organization with their own email and password. The owner and admins invite people on the Team page. The app sends no email: you get a link to pass on. It works once, for that email, for 7 days. Inviting the same email again replaces the link. You can also type an email in the Share box of a board: a teammate gets access right away, and somebody new gets an invite link and finds the board when they join. Removing a person signs them out everywhere and moves their boards to the owner.
 
 **Sharing.** A new board is private. The board's owner can add teammates by name, open it to the whole team, or turn on the public link (view only, no account needed). All of it uses one address, `/draw/<id>`.
 
