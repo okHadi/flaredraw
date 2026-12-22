@@ -1,9 +1,11 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import { nanoid } from 'nanoid'
-import { eq, desc } from 'drizzle-orm'
+import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/d1'
 import { z } from 'zod'
-import { drawings, shares } from '../../db/schema'
+import { drawings } from '../../db/schema'
+import { getBoard } from '../drawings/access'
+import { visibleScene, type SceneElement } from '../drawings/scene'
+import { createBoard, deleteBoard, listBoards, loadContent, replaceContent, setPublic } from '../drawings/store'
 import { generatePng } from '../export/png'
 
 type Env = {
@@ -212,7 +214,23 @@ Text element:
 - Vertical flow with arrows
 `
 
-export function registerTools(server: McpServer) {
+export type McpContext = {
+  userId: string
+  env: Env
+  origin: string
+}
+
+/** The context belongs to one request, so tools can never run as the user of a parallel request. */
+export function registerTools(server: McpServer, ctx: McpContext) {
+  const d1 = ctx.env.DB
+  const notFound = () => error('Drawing not found, or you do not have the access this needs')
+  const editUrl = (id: string) => `${ctx.origin}/draw/${id}`
+  const publicLinks = (shareId: string) => ({
+    shareId,
+    shareUrl: `${ctx.origin}/s/${shareId}`,
+    pngUrl: `${ctx.origin}/api/shares/${shareId}/png`,
+  })
+
   // ─── read_guide ───
   server.tool(
     'read_guide',
@@ -226,31 +244,11 @@ export function registerTools(server: McpServer) {
   // ─── list_drawings ───
   server.tool(
     'list_drawings',
-    'List all drawings for the authenticated user',
+    'List the drawings the user owns, and the ones teammates shared with them',
     {
       limit: z.number().optional().describe('Max drawings to return (default 50)'),
     },
-    async ({ limit }) => {
-      const ctx = getContext('current')
-      if (!ctx) return error('No auth context')
-
-      const db = drizzle(ctx.env.DB)
-      const results = await db
-        .select({
-          id: drawings.id,
-          title: drawings.title,
-          elementCount: drawings.elementCount,
-          lastModified: drawings.lastModified,
-          shareId: drawings.shareId,
-          createdAt: drawings.createdAt,
-        })
-        .from(drawings)
-        .where(eq(drawings.userId, ctx.userId))
-        .orderBy(desc(drawings.lastModified))
-        .limit(limit || 50)
-
-      return text({ drawings: results })
-    },
+    async ({ limit }) => text({ drawings: await listBoards(d1, ctx.userId, limit || 50) }),
   )
 
   // ─── get_drawing ───
@@ -261,132 +259,54 @@ export function registerTools(server: McpServer) {
       drawingId: z.string().describe('Drawing ID'),
     },
     async ({ drawingId }) => {
-      const ctx = getContext('current')
-      if (!ctx) return error('No auth context')
-
-      const db = drizzle(ctx.env.DB)
-      const [drawing] = await db
-        .select()
-        .from(drawings)
-        .where(eq(drawings.id, drawingId))
-        .limit(1)
-
-      if (!drawing || drawing.userId !== ctx.userId) {
-        return error('Drawing not found')
-      }
-
-      const object = await ctx.env.STORAGE.get(drawing.r2Key)
-      if (!object) return error('Drawing content not found in storage')
-
-      const content = await object.json()
-      return text({ drawing: { ...drawing, content } })
+      const found = await getBoard(d1, drawingId, ctx.userId)
+      const content = found && (await loadContent(d1, drawingId))
+      if (!content) return notFound()
+      const { id, title, elementCount, lastModified, createdAt } = found.drawing
+      return text({ drawing: { id, title, elementCount, lastModified, createdAt, role: found.role, content: visibleScene(JSON.parse(content.json)) } })
     },
   )
 
   // ─── create_drawing ───
   server.tool(
     'create_drawing',
-    'Create a new Excalidraw drawing',
+    'Create a new Excalidraw drawing. It is private to the user until they share it.',
     {
       title: z.string().optional().describe('Drawing title (default: "Untitled")'),
       elements: z.array(z.record(z.unknown())).optional().describe('Excalidraw elements array'),
       appState: z.record(z.unknown()).optional().describe('Excalidraw appState (viewBackgroundColor, etc.)'),
     },
-    async ({ title, elements, appState }) => {
-      const ctx = getContext('current')
-      if (!ctx) return error('No auth context')
-
-      const db = drizzle(ctx.env.DB)
-      const id = nanoid(12)
-      const r2Key = `drawings/${ctx.userId}/${id}.excalidraw`
-      const drawingElements = elements || []
-
-      const content = JSON.stringify({
-        type: 'excalidraw',
-        version: 2,
-        source: 'flaredraw',
-        elements: drawingElements,
-        appState: { viewBackgroundColor: '#ffffff', ...appState },
-        files: {},
-      })
-
-      await ctx.env.STORAGE.put(r2Key, content, {
-        httpMetadata: { contentType: 'application/json' },
-      })
-
-      const now = new Date().toISOString()
-      await db.insert(drawings).values({
-        id,
-        userId: ctx.userId,
-        title: title?.trim() || 'Untitled',
-        r2Key,
-        elementCount: drawingElements.length,
-        lastModified: now,
-      })
-
-      return text({
-        drawingId: id,
-        title: title?.trim() || 'Untitled',
-        editUrl: `${ctx.origin}/draw/${id}`,
-      })
+    async (input) => {
+      const { id, title } = await createBoard(d1, ctx.userId, input)
+      return text({ drawingId: id, title, editUrl: editUrl(id) })
     },
   )
 
   // ─── update_drawing ───
   server.tool(
     'update_drawing',
-    'Update a drawing\'s content and/or title',
+    "Update a drawing's content and/or title. The previous content stays in the drawing's version history.",
     {
       drawingId: z.string().describe('Drawing ID to update'),
       title: z.string().optional().describe('New title'),
-      elements: z.array(z.record(z.unknown())).optional().describe('New Excalidraw elements array'),
+      elements: z.array(z.record(z.unknown())).optional().describe('New Excalidraw elements array (replaces all elements)'),
       appState: z.record(z.unknown()).optional().describe('New appState'),
     },
     async ({ drawingId, title, elements, appState }) => {
-      const ctx = getContext('current')
-      if (!ctx) return error('No auth context')
-
-      const db = drizzle(ctx.env.DB)
-      const [drawing] = await db
-        .select()
-        .from(drawings)
-        .where(eq(drawings.id, drawingId))
-        .limit(1)
-
-      if (!drawing || drawing.userId !== ctx.userId) {
-        return error('Drawing not found')
-      }
-
-      const now = new Date().toISOString()
-      const updates: Record<string, unknown> = { lastModified: now }
-
-      if (title !== undefined) {
-        updates.title = title.trim()
-      }
+      const found = await getBoard(d1, drawingId, ctx.userId, 'editor')
+      if (!found) return notFound()
 
       if (elements !== undefined || appState !== undefined) {
-        // Get current content, merge changes
-        const object = await ctx.env.STORAGE.get(drawing.r2Key)
-        const current = object ? await object.json<Record<string, unknown>>() : {
-          type: 'excalidraw', version: 2, source: 'flaredraw',
-          elements: [], appState: { viewBackgroundColor: '#ffffff' }, files: {},
-        }
-
-        if (elements !== undefined) {
-          current.elements = elements
-          updates.elementCount = elements.length
-        }
-        if (appState !== undefined) {
-          current.appState = { ...(current.appState as Record<string, unknown>), ...appState }
-        }
-
-        await ctx.env.STORAGE.put(drawing.r2Key, JSON.stringify(current), {
-          httpMetadata: { contentType: 'application/json' },
-        })
+        const saved = await replaceContent(d1, drawingId, ctx.userId, (current) => ({
+          ...current,
+          elements: elements ? elements.map((el) => ({ ...el, id: (el.id as string) || crypto.randomUUID() }) as SceneElement) : current.elements,
+          appState: { ...current.appState, ...appState },
+        }))
+        if (!saved) return error('The drawing is being edited right now. Try again.')
       }
-
-      await db.update(drawings).set(updates).where(eq(drawings.id, drawingId))
-
+      if (title !== undefined) {
+        await drizzle(d1).update(drawings).set({ title: title.trim() || 'Untitled' }).where(eq(drawings.id, drawingId))
+      }
       return text({ updated: true, drawingId })
     },
   )
@@ -394,28 +314,14 @@ export function registerTools(server: McpServer) {
   // ─── delete_drawing ───
   server.tool(
     'delete_drawing',
-    'Delete a drawing permanently',
+    'Delete a drawing permanently, with its version history and comments (owner only)',
     {
       drawingId: z.string().describe('Drawing ID to delete'),
     },
     async ({ drawingId }) => {
-      const ctx = getContext('current')
-      if (!ctx) return error('No auth context')
-
-      const db = drizzle(ctx.env.DB)
-      const [drawing] = await db
-        .select()
-        .from(drawings)
-        .where(eq(drawings.id, drawingId))
-        .limit(1)
-
-      if (!drawing || drawing.userId !== ctx.userId) {
-        return error('Drawing not found')
-      }
-
-      await ctx.env.STORAGE.delete(drawing.r2Key)
-      await db.delete(drawings).where(eq(drawings.id, drawingId))
-
+      const found = await getBoard(d1, drawingId, ctx.userId, 'owner')
+      if (!found) return notFound()
+      await deleteBoard(d1, found.drawing)
       return text({ deleted: true, drawingId })
     },
   )
@@ -423,168 +329,45 @@ export function registerTools(server: McpServer) {
   // ─── share_drawing ───
   server.tool(
     'share_drawing',
-    'Create or get an existing public share link for a drawing',
+    'Make a drawing PUBLIC: anyone with the link can view it without an account. Only call this when the user asks for a public link. Owner only.',
     {
       drawingId: z.string().describe('Drawing ID to share'),
     },
     async ({ drawingId }) => {
-      const ctx = getContext('current')
-      if (!ctx) return error('No auth context')
-
-      const db = drizzle(ctx.env.DB)
-      const [drawing] = await db
-        .select()
-        .from(drawings)
-        .where(eq(drawings.id, drawingId))
-        .limit(1)
-
-      if (!drawing || drawing.userId !== ctx.userId) {
-        return error('Drawing not found')
-      }
-
-      // Return existing share if one exists
-      if (drawing.shareId) {
-        return text({
-          shareId: drawing.shareId,
-          shareUrl: `${ctx.origin}/s/${drawing.shareId}`,
-          pngUrl: `${ctx.origin}/api/shares/${drawing.shareId}/png`,
-        })
-      }
-
-      // Create new share
-      const shareId = nanoid(10)
-      const shareR2Key = `shares/${shareId}.excalidraw`
-
-      const source = await ctx.env.STORAGE.get(drawing.r2Key)
-      if (!source) return error('Drawing content not found')
-
-      const content = await source.arrayBuffer()
-      await ctx.env.STORAGE.put(shareR2Key, content, {
-        httpMetadata: { contentType: 'application/json' },
-      })
-
-      await db.insert(shares).values({
-        id: shareId,
-        drawingId: drawing.id,
-        r2Key: shareR2Key,
-      })
-
-      await db.update(drawings).set({ shareId }).where(eq(drawings.id, drawingId))
-
-      return text({
-        shareId,
-        shareUrl: `${ctx.origin}/s/${shareId}`,
-        pngUrl: `${ctx.origin}/api/shares/${shareId}/png`,
-      })
+      const found = await getBoard(d1, drawingId, ctx.userId, 'owner')
+      if (!found) return notFound()
+      return text(publicLinks((await setPublic(d1, found.drawing, true))!))
     },
   )
 
   // ─── create_diagram ───
   server.tool(
     'create_diagram',
-    'Create a drawing and share it in one step. Returns share URL and PNG URL.',
+    'Create a drawing in one step. It is private unless public is true, which also returns a public share URL.',
     {
       title: z.string().optional().describe('Diagram title'),
       elements: z.array(z.record(z.unknown())).optional().describe('Excalidraw elements array'),
       appState: z.record(z.unknown()).optional().describe('Excalidraw appState'),
-      generatePng: z.boolean().optional().describe('Generate PNG via Browser Rendering (slower, default false)'),
+      public: z.boolean().optional().describe('Let anyone with the link view it without an account (default false). Only set this when the user asks for it.'),
+      generatePng: z.boolean().optional().describe('Generate PNG via Browser Rendering (needs public, slower, default false)'),
     },
-    async ({ title, elements, appState, generatePng: shouldGeneratePng }) => {
-      const ctx = getContext('current')
-      if (!ctx) return error('No auth context')
+    async ({ public: isPublic, generatePng: shouldGeneratePng, ...input }) => {
+      const { id, title } = await createBoard(d1, ctx.userId, input)
+      const result = { drawingId: id, title, editUrl: editUrl(id), public: !!isPublic }
+      if (!isPublic) return text(result)
 
-      const db = drizzle(ctx.env.DB)
-      const drawingId = nanoid(12)
-      const shareId = nanoid(10)
-      const drawingElements = elements || []
-      const drawingTitle = title?.trim() || 'Untitled'
-
-      const drawingR2Key = `drawings/${ctx.userId}/${drawingId}.excalidraw`
-      const shareR2Key = `shares/${shareId}.excalidraw`
-
-      const content = JSON.stringify({
-        type: 'excalidraw',
-        version: 2,
-        source: 'flaredraw',
-        elements: drawingElements,
-        appState: { viewBackgroundColor: '#ffffff', ...appState },
-        files: {},
-      })
-
-      // Store drawing and share snapshot
-      await Promise.all([
-        ctx.env.STORAGE.put(drawingR2Key, content, {
-          httpMetadata: { contentType: 'application/json' },
-        }),
-        ctx.env.STORAGE.put(shareR2Key, content, {
-          httpMetadata: { contentType: 'application/json' },
-        }),
-      ])
-
-      const now = new Date().toISOString()
-      await db.insert(drawings).values({
-        id: drawingId,
-        userId: ctx.userId,
-        title: drawingTitle,
-        r2Key: drawingR2Key,
-        shareId,
-        elementCount: drawingElements.length,
-        lastModified: now,
-      })
-
-      await db.insert(shares).values({
-        id: shareId,
-        drawingId,
-        r2Key: shareR2Key,
-      })
-
-      const shareUrl = `${ctx.origin}/s/${shareId}`
-      const pngUrl = `${ctx.origin}/api/shares/${shareId}/png`
-
-      // Optionally trigger PNG generation
+      const found = await getBoard(d1, id, ctx.userId, 'owner')
+      const links = publicLinks((await setPublic(d1, found!.drawing, true))!)
       if (shouldGeneratePng) {
         try {
-          const pngData = await generatePng(ctx.env.BROWSER, shareUrl)
-          await ctx.env.STORAGE.put(`shares/${shareId}.png`, pngData, {
-            httpMetadata: { contentType: 'image/png' },
-          })
+          const png = await generatePng(ctx.env.BROWSER, links.shareUrl)
+          await ctx.env.STORAGE.put(`shares/${links.shareId}.png`, png, { httpMetadata: { contentType: 'image/png' } })
         } catch (err) {
-          console.error(JSON.stringify({ event: 'mcp_png_error', shareId, error: String(err) }))
+          console.error(JSON.stringify({ event: 'mcp_png_error', shareId: links.shareId, error: String(err) }))
           // Non-fatal — diagram was still created
         }
       }
-
-      return text({
-        drawingId,
-        shareId,
-        shareUrl,
-        pngUrl,
-        editUrl: `${ctx.origin}/draw/${drawingId}`,
-        title: drawingTitle,
-      })
+      return text({ ...result, ...links })
     },
   )
-}
-
-// ─── Context management ───
-// Store per-session context (userId, env, origin) for tool handlers
-
-type McpContext = {
-  userId: string
-  env: Env
-  origin: string
-}
-
-const contextMap = new Map<string, McpContext>()
-
-export function setContext(sessionId: string, ctx: McpContext) {
-  contextMap.set(sessionId, ctx)
-}
-
-export function getContext(sessionId: string): McpContext | undefined {
-  return contextMap.get(sessionId)
-}
-
-export function deleteContext(sessionId: string) {
-  contextMap.delete(sessionId)
 }

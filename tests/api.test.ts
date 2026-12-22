@@ -1,0 +1,282 @@
+/** Runs the built Worker with an empty local database. Use `pnpm test`, which builds first. */
+import assert from 'node:assert/strict'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { createServer, type AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, before, test } from 'node:test'
+
+/** A port nobody uses, so a Worker left over from another run cannot answer the tests. */
+const PORT = await new Promise<number>((resolve) => {
+  const server = createServer().listen(0, () => {
+    const { port } = server.address() as AddressInfo
+    server.close(() => resolve(port))
+  })
+})
+const BASE = `http://localhost:${PORT}`
+const PASSWORD = 'correct horse battery'
+const state = mkdtempSync(join(tmpdir(), 'boards-test-'))
+let worker: ChildProcess
+let log = ''
+
+before(async () => {
+  execFileSync('npx', ['wrangler', 'd1', 'migrations', 'apply', 'boards-db', '--local', '--persist-to', state], { stdio: 'pipe', env: { ...process.env, CI: '1' } })
+  worker = spawn(
+    'npx',
+    ['wrangler', 'dev', '-c', 'dist/boards/wrangler.json', '--port', String(PORT), '--persist-to', state,
+      '--var', 'BETTER_AUTH_SECRET:test-secret-test-secret-test-secret', `BETTER_AUTH_URL:${BASE}`, 'ALLOWED_EMAIL_DOMAINS:acme.test'],
+    { stdio: ['ignore', 'pipe', 'pipe'], detached: true },
+  )
+  worker.stdout!.on('data', (d) => (log += d))
+  worker.stderr!.on('data', (d) => (log += d))
+  for (let i = 0; i < 60 && worker.exitCode === null; i++) {
+    if (await fetch(`${BASE}/api/health`).then((r) => r.ok, () => false)) return
+    await new Promise((r) => setTimeout(r, 500))
+  }
+  throw new Error('The Worker did not start:\n' + log)
+})
+
+after(() => {
+  if (worker?.pid && worker.exitCode === null) process.kill(-worker.pid)
+  rmSync(state, { recursive: true, force: true })
+})
+
+type Reply = { status: number; body: any; headers: Headers }
+
+class Client {
+  cookie = ''
+  async call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Reply> {
+    const res = await fetch(BASE + path, {
+      method,
+      headers: { 'Content-Type': 'application/json', Origin: BASE, Cookie: this.cookie, ...headers },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
+    }).catch((err) => {
+      throw new Error(`${method} ${path}: ${err}\n${log.slice(-3000)}`)
+    })
+    const cookies = res.headers.getSetCookie()
+    if (cookies.length) this.cookie = cookies.map((c) => c.split(';')[0]).join('; ')
+    return { status: res.status, body: await res.json().catch(() => null), headers: res.headers }
+  }
+  signIn = (email: string) => this.call('POST', '/api/auth/sign-in/email', { email, password: PASSWORD })
+}
+
+const owner = new Client()
+const ana = new Client()
+const ben = new Client()
+const visitor = new Client()
+let anaId = ''
+let benId = ''
+let boardId = ''
+
+const rect = (id: string, version = 1, extra = {}) => ({ id, type: 'rectangle', version, versionNonce: version, x: 0, y: 0, width: 10, height: 10, ...extra })
+const scene = (elements: unknown[], extra = {}) => ({ type: 'excalidraw', version: 2, source: 'test', elements, appState: {}, files: {}, ...extra })
+
+async function join_(client: Client, email: string, name: string) {
+  const { body } = await owner.call('POST', '/api/org/invites', { email })
+  const token = body.link.split('/invite/')[1]
+  assert.equal((await visitor.call('GET', `/api/join/invites/${token}`)).body.orgName, 'Acme')
+  assert.equal((await client.call('POST', `/api/join/invites/${token}`, { name, password: PASSWORD })).status, 201)
+  assert.equal((await visitor.call('POST', `/api/join/invites/${token}`, { name: 'Thief', password: PASSWORD })).status, 404)
+  assert.equal((await client.signIn(email)).status, 200)
+}
+
+test('the first person creates the organization, and only once', async () => {
+  assert.equal((await visitor.call('GET', '/api/join/status')).body.needsSetup, true)
+  const input = { orgName: 'Acme', name: 'Olive', email: 'Olive@acme.test', password: PASSWORD }
+  assert.equal((await visitor.call('POST', '/api/join/setup', { ...input, password: 'short' })).status, 400)
+  assert.equal((await visitor.call('POST', '/api/join/setup', { ...input, email: 'x@other.test' })).status, 400)
+  const both = await Promise.all([visitor.call('POST', '/api/join/setup', input), visitor.call('POST', '/api/join/setup', { ...input, email: 'two@acme.test' })])
+  assert.deepEqual(both.map((r) => r.status).sort(), [201, 409])
+  const email = both[0].status === 201 ? 'olive@acme.test' : 'two@acme.test'
+  assert.equal((await owner.signIn(email)).status, 200)
+  assert.equal((await owner.call('GET', '/api/org')).body.me.role, 'owner')
+})
+
+test('nobody can sign up without an invite', async () => {
+  const res = await visitor.call('POST', '/api/auth/sign-up/email', { email: 'x@acme.test', password: PASSWORD, name: 'X' })
+  assert.ok(res.status >= 400)
+  assert.equal((await visitor.call('GET', '/api/org')).status, 401)
+})
+
+test('people join with a link that works once', async () => {
+  assert.equal((await owner.call('POST', '/api/org/invites', { email: 'x@other.test' })).status, 400)
+  await join_(ana, 'ana@acme.test', 'Ana')
+  await join_(ben, 'ben@acme.test', 'Ben')
+  const { members } = (await owner.call('GET', '/api/org')).body
+  anaId = members.find((m: any) => m.name === 'Ana').id
+  benId = members.find((m: any) => m.name === 'Ben').id
+  assert.equal((await ana.call('POST', '/api/org/invites', { email: 'y@acme.test' })).status, 403)
+  assert.equal((await ana.call('DELETE', `/api/org/members/${benId}`)).status, 403)
+  assert.equal((await ana.call('PATCH', `/api/org/members/${anaId}`, { role: 'admin' })).status, 403)
+})
+
+test('a replaced invite link stops working', async () => {
+  const first = (await owner.call('POST', '/api/org/invites', { email: 'cat@acme.test' })).body.link
+  const second = (await owner.call('POST', '/api/org/invites', { email: 'cat@acme.test' })).body.link
+  assert.equal((await visitor.call('GET', `/api/join/invites/${first.split('/invite/')[1]}`)).status, 404)
+  assert.equal((await visitor.call('GET', `/api/join/invites/${second.split('/invite/')[1]}`)).status, 200)
+})
+
+test('a new board is private', async () => {
+  boardId = (await owner.call('POST', '/api/drawings', { title: 'Plan', elements: [rect('a'), rect('b')] })).body.id
+  for (const who of [ana, visitor]) {
+    for (const path of ['', '/content', '/state', '/access', '/versions', '/comments']) {
+      const { status } = await who.call('GET', `/api/drawings/${boardId}${path}`)
+      assert.equal(status, who === visitor ? 401 : 404, path)
+    }
+  }
+  assert.equal((await ana.call('GET', '/api/drawings')).body.drawings.length, 0)
+  const viaApi = (await owner.call('POST', '/api/v1/diagram', { title: 'API', elements: [] })).body
+  assert.equal(viaApi.public, false)
+  assert.equal(viaApi.shareUrl, undefined)
+  assert.equal((await visitor.call('GET', `/api/drawings/${viaApi.drawingId}`)).status, 401)
+  await owner.call('DELETE', `/api/drawings/${viaApi.drawingId}`)
+})
+
+test('each role can do its own part and no more', async () => {
+  const can = async (who: Client) => {
+    const base = `/api/drawings/${boardId}`
+    const rev = (await who.call('GET', `${base}/state`)).body?.rev
+    return {
+      view: (await who.call('GET', `${base}/content`)).status === 200,
+      comment: (await who.call('POST', `${base}/comments`, { body: 'hi', x: 1, y: 1 })).status === 201,
+      edit: (await who.call('PUT', `${base}/content?baseRev=${rev}`, scene([rect('a'), rect('b')]))).status === 200,
+      rename: (await who.call('PATCH', base, { title: 'Plan' })).status === 200,
+      history: (await who.call('GET', `${base}/versions`)).status === 200,
+      share: (await who.call('PATCH', `${base}/access`, { isPublic: true })).status === 200,
+      remove: (await who.call('DELETE', base)).status === 200,
+    }
+  }
+  const none = { view: false, comment: false, edit: false, rename: false, history: false, share: false, remove: false }
+  const roles = { viewer: { ...none, view: true }, commenter: { ...none, view: true, comment: true }, editor: { ...none, view: true, comment: true, edit: true, rename: true, history: true } }
+  for (const [role, expected] of Object.entries(roles)) {
+    assert.equal((await owner.call('PUT', `/api/drawings/${boardId}/access/${anaId}`, { role })).status, 200)
+    assert.deepEqual(await can(ana), expected, `${role} by name`)
+    assert.deepEqual(await can(ben), none)
+  }
+  await owner.call('PUT', `/api/drawings/${boardId}/access/${anaId}`, { role: null })
+  assert.deepEqual(await can(ana), none, 'removed')
+
+  for (const [role, expected] of Object.entries(roles)) {
+    await owner.call('PATCH', `/api/drawings/${boardId}/access`, { orgRole: role })
+    assert.deepEqual(await can(ben), expected, `${role} for the team`)
+    assert.deepEqual(await can(visitor), none)
+  }
+  assert.equal((await ben.call('GET', '/api/drawings')).body.drawings[0].id, boardId)
+  await owner.call('PATCH', `/api/drawings/${boardId}/access`, { orgRole: null })
+
+  await owner.call('PATCH', `/api/drawings/${boardId}/access`, { isPublic: true })
+  assert.deepEqual(await can(visitor), { ...none, view: true }, 'public')
+})
+
+test('the public link shows no deleted content and stops when it is turned off', async () => {
+  const { shareId } = (await owner.call('PATCH', `/api/drawings/${boardId}/access`, { isPublic: true })).body
+  const { rev } = (await owner.call('GET', `/api/drawings/${boardId}/state`)).body
+  await owner.call('PUT', `/api/drawings/${boardId}/content?baseRev=${rev}`, scene([rect('a'), rect('b'), rect('secret', 2, { isDeleted: true })]))
+  const ids = (r: Reply) => r.body.elements.map((e: any) => e.id)
+  assert.deepEqual(ids(await visitor.call('GET', `/api/drawings/${boardId}/content`)), ['a', 'b'])
+  assert.deepEqual(ids(await visitor.call('GET', `/api/shares/${shareId}`)), ['a', 'b'])
+  assert.ok(!JSON.stringify((await visitor.call('GET', `/api/drawings/${boardId}`)).body).includes('userId'))
+  await owner.call('PATCH', `/api/drawings/${boardId}/access`, { isPublic: false })
+  assert.equal((await visitor.call('GET', `/api/drawings/${boardId}/content`)).status, 401)
+  assert.equal((await visitor.call('GET', `/api/shares/${shareId}`)).status, 404)
+  assert.equal((await visitor.call('GET', `/api/shares/${shareId}/png`)).status, 404)
+})
+
+test('two people saving at once: the second one gets the newer content', async () => {
+  const path = `/api/drawings/${boardId}`
+  const { rev } = (await owner.call('GET', `${path}/state`)).body
+  const saves = await Promise.all([1, 2].map((n) => owner.call('PUT', `${path}/content?baseRev=${rev}`, scene([rect('a'), rect('b'), rect(`n${n}`)]))))
+  assert.deepEqual(saves.map((s) => s.status).sort(), [200, 409])
+  const conflict = saves.find((s) => s.status === 409)!
+  assert.equal(conflict.headers.get('X-Board-Rev'), String(rev + 1))
+  assert.equal(conflict.body.elements.length, 3)
+})
+
+test('a deleted board can be brought back from history, with its images', async () => {
+  const path = `/api/drawings/${boardId}`
+  const image = { id: 'img', mimeType: 'image/png', dataURL: 'data:image/png;base64,' + 'A'.repeat(50_000), created: 1 }
+  const elements = [...Array.from({ length: 20 }, (_, i) => rect(`r${i}`, 5)), rect('pic', 5, { type: 'image', fileId: 'img' })]
+  const save = async (body: unknown) => {
+    const { rev } = (await owner.call('GET', `${path}/state`)).body
+    assert.equal((await owner.call('PUT', `${path}/content?baseRev=${rev}`, body)).status, 200)
+  }
+  await save(scene(elements, { files: { img: image } }))
+  await save(scene(elements.map((e) => ({ ...e, isDeleted: true, version: 6 }))))
+  const { versions } = (await owner.call('GET', `${path}/versions`)).body
+  assert.equal(versions[0].elementCount, 21)
+
+  const old = (await owner.call('GET', `${path}/versions/${versions[0].id}`)).body
+  assert.equal(old.files.img.dataURL, image.dataURL)
+  assert.equal((await owner.call('POST', `${path}/versions/${versions[0].id}/restore`)).status, 200)
+  const now = (await owner.call('GET', `${path}/content`)).body
+  assert.equal(now.elements.filter((e: any) => !e.isDeleted).length, 21)
+  assert.ok(now.elements.find((e: any) => e.id === 'r0').version > 6, 'open tabs must accept the restored element')
+  assert.equal(now.files.img.dataURL, image.dataURL)
+})
+
+test('a named version is kept, and one revision is stored once', async () => {
+  const path = `/api/drawings/${boardId}/versions`
+  const count = async () => (await owner.call('GET', path)).body.versions.length
+  const first = (await owner.call('POST', path, { name: 'Final' })).body.id
+  const before = await count()
+  assert.equal((await owner.call('POST', path, { name: 'Final 2' })).body.id, first)
+  assert.equal(await count(), before)
+})
+
+test('a script that overwrites the board leaves the old content in history', async () => {
+  const path = `/api/drawings/${boardId}`
+  assert.equal((await owner.call('PUT', `${path}/content`, scene([rect('script')]))).status, 200)
+  const { elements } = (await owner.call('GET', `${path}/content`)).body
+  assert.deepEqual(elements.filter((e: any) => !e.isDeleted).map((e: any) => e.id), ['script'])
+  assert.ok((await owner.call('GET', `${path}/versions`)).body.versions.some((v: any) => v.elementCount === 21))
+})
+
+test('comments: replies, resolve, and only your own can be deleted', async () => {
+  const path = `/api/drawings/${boardId}/comments`
+  await owner.call('PATCH', `/api/drawings/${boardId}/access`, { orgRole: 'commenter' })
+  const { id } = (await ana.call('POST', path, { body: 'Why?', x: 5, y: 5, elementId: 'script', dx: 1, dy: 1 })).body
+  assert.equal((await ben.call('POST', path, { body: 'Because', parentId: id })).status, 201)
+  assert.equal((await ben.call('DELETE', `${path}/${id}`)).status, 403)
+  assert.equal((await ben.call('PATCH', `${path}/${id}`, { resolved: true })).status, 200)
+  assert.equal((await ana.call('DELETE', `${path}/${id}`)).status, 200)
+  const left = (await ana.call('GET', path)).body.comments
+  assert.ok(!left.some((c: any) => c.id === id || c.parentId === id))
+})
+
+test('MCP tools follow the same access rules', async () => {
+  const token = (await ben.call('POST', '/api/api-tokens', { name: 'mcp' })).body.token
+  const tool = async (name: string, args: unknown) => {
+    const res = await new Client().call('POST', '/api/mcp/message', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/json, text/event-stream',
+    })
+    return JSON.parse(res.body.result.content[0].text)
+  }
+  assert.equal((await tool('get_drawing', { drawingId: boardId })).drawing.role, 'commenter')
+  assert.ok((await tool('update_drawing', { drawingId: boardId, elements: [] })).error)
+  assert.ok((await tool('share_drawing', { drawingId: boardId })).error)
+  assert.equal((await tool('create_diagram', { title: 'x' })).public, false)
+  assert.ok((await tool('create_diagram', { title: 'x', public: true })).shareUrl)
+})
+
+test('a removed person is out at once, and can be invited again', async () => {
+  const anaBoard = (await ana.call('POST', '/api/drawings', { title: "Ana's" })).body.id
+  assert.equal((await owner.call('DELETE', `/api/org/members/${anaId}`)).status, 200)
+  assert.equal((await ana.call('GET', '/api/drawings')).status, 401)
+  assert.ok((await ana.signIn('ana@acme.test')).status >= 400)
+  assert.equal((await owner.call('GET', `/api/drawings/${anaBoard}`)).body.role, 'owner')
+  await new Promise((r) => setTimeout(r, 10_500)) // sign-in allows 3 tries per 10 seconds
+  await join_(ana, 'ana@acme.test', 'Ana')
+  assert.equal((await ana.call('GET', `/api/drawings/${anaBoard}`)).status, 404)
+})
+
+test('deleting a board removes everything it had', async () => {
+  assert.equal((await owner.call('DELETE', `/api/drawings/${boardId}`)).status, 200)
+  assert.equal((await owner.call('GET', `/api/drawings/${boardId}`)).status, 404)
+  const out = execFileSync('npx', ['wrangler', 'd1', 'execute', 'boards-db', '--local', '--persist-to', state, '--json', '--command',
+    `SELECT (SELECT count(*) FROM blobs WHERE key LIKE '%${boardId}%') + (SELECT count(*) FROM comments) + (SELECT count(*) FROM drawing_versions WHERE drawing_id = '${boardId}') AS left_over`])
+  assert.equal(JSON.parse(out.toString())[0].results[0].left_over, 0)
+})

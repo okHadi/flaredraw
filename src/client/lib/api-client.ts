@@ -1,71 +1,155 @@
 const API_BASE = '/api'
 
-async function fetchAPI<T>(path: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json', ...options?.headers },
-    ...options,
-  })
-
-  if (!res.ok) {
-    const error = await res.json().catch(() => ({ error: res.statusText }))
-    throw new Error((error as { error: string }).error || res.statusText)
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message)
   }
+}
 
+async function request(path: string, options?: RequestInit): Promise<Response> {
+  return fetch(`${API_BASE}${path}`, {
+    credentials: 'include',
+    ...options,
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+  })
+}
+
+async function toError(res: Response): Promise<ApiError> {
+  const body = (await res.json().catch(() => null)) as { error?: string } | null
+  return new ApiError(body?.error || 'Something went wrong. Try again.', res.status)
+}
+
+async function fetchAPI<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  const res = await request(path, { method, body: body === undefined ? undefined : JSON.stringify(body) })
+  if (!res.ok) throw await toError(res)
   return res.json()
 }
 
+const boardRev = (res: Response) => Number(res.headers.get('X-Board-Rev'))
+
 export const api = {
-  shares: {
-    create: (drawingId: string) =>
-      fetchAPI<{ shareId: string }>('/shares', {
-        method: 'POST',
-        body: JSON.stringify({ drawingId }),
-      }),
-    getContent: (shareId: string) => fetchAPI<DrawingContent>(`/shares/${shareId}`),
-    refresh: (shareId: string) =>
-      fetchAPI<{ refreshed: boolean }>(`/shares/${shareId}`, { method: 'PUT' }),
-    uploadPng: async (shareId: string, blob: Blob) => {
-      const res = await fetch(`${API_BASE}/shares/${shareId}/png`, {
-        method: 'PUT',
-        body: blob,
-        credentials: 'include',
-      })
-      if (!res.ok) throw new Error('PNG upload failed')
-      return res.json() as Promise<{ uploaded: boolean }>
-    },
-  },
   drawings: {
-    list: () => fetchAPI<{ drawings: Drawing[] }>('/drawings'),
-    create: () => fetchAPI<{ id: string }>('/drawings', { method: 'POST' }),
-    get: (id: string) => fetchAPI<{ drawing: Drawing }>(`/drawings/${id}`),
-    getContent: (id: string) => fetchAPI<DrawingContent>(`/drawings/${id}/content`),
-    saveContent: (id: string, content: DrawingContent) =>
-      fetchAPI<{ saved: boolean }>(`/drawings/${id}/content`, {
-        method: 'PUT',
-        body: JSON.stringify(content),
-      }),
-    updateTitle: (id: string, title: string) =>
-      fetchAPI<{ updated: boolean }>(`/drawings/${id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ title }),
-      }),
-    delete: (id: string) =>
-      fetchAPI<{ deleted: boolean }>(`/drawings/${id}`, { method: 'DELETE' }),
+    list: () => fetchAPI<{ drawings: BoardListItem[] }>('/drawings'),
+    create: () => fetchAPI<{ id: string }>('/drawings', 'POST'),
+    get: (id: string) => fetchAPI<BoardInfo>(`/drawings/${id}`),
+    state: (id: string) => fetchAPI<BoardState>(`/drawings/${id}/state`),
+    getContent: async (id: string): Promise<{ content: DrawingContent; rev: number }> => {
+      const res = await request(`/drawings/${id}/content`)
+      if (!res.ok) throw await toError(res)
+      return { content: await res.json(), rev: boardRev(res) }
+    },
+    /** Answers with the newer content instead when somebody else saved after `baseRev`. */
+    saveContent: async (id: string, content: DrawingContent, baseRev: number): Promise<{ rev: number; newer?: DrawingContent }> => {
+      const res = await request(`/drawings/${id}/content?baseRev=${baseRev}`, { method: 'PUT', body: JSON.stringify(content) })
+      if (res.status === 409) return { rev: boardRev(res), newer: await res.json() }
+      if (!res.ok) throw await toError(res)
+      return res.json()
+    },
+    updateTitle: (id: string, title: string) => fetchAPI(`/drawings/${id}`, 'PATCH', { title }),
+    delete: (id: string) => fetchAPI(`/drawings/${id}`, 'DELETE'),
+  },
+  access: {
+    get: (id: string) => fetchAPI<BoardAccess>(`/drawings/${id}/access`),
+    update: (id: string, change: { orgRole?: ShareRole | null; isPublic?: boolean }) =>
+      fetchAPI<{ shareId: string | null }>(`/drawings/${id}/access`, 'PATCH', change),
+    setPerson: (id: string, userId: string, role: ShareRole | null) => fetchAPI(`/drawings/${id}/access/${userId}`, 'PUT', { role }),
+    uploadPng: (shareId: string, blob: Blob) =>
+      request(`/shares/${shareId}/png`, { method: 'PUT', body: blob, headers: { 'Content-Type': 'image/png' } }),
+  },
+  versions: {
+    list: (id: string) => fetchAPI<{ versions: BoardVersion[] }>(`/drawings/${id}/versions`),
+    get: (id: string, versionId: string) => fetchAPI<DrawingContent>(`/drawings/${id}/versions/${versionId}`),
+    save: (id: string, name: string) => fetchAPI(`/drawings/${id}/versions`, 'POST', { name }),
+    restore: (id: string, versionId: string) => fetchAPI(`/drawings/${id}/versions/${versionId}/restore`, 'POST'),
+  },
+  comments: {
+    list: (id: string) => fetchAPI<{ comments: BoardComment[] }>(`/drawings/${id}/comments`),
+    add: (id: string, comment: NewComment) => fetchAPI<{ id: string }>(`/drawings/${id}/comments`, 'POST', comment),
+    resolve: (id: string, commentId: string, resolved: boolean) => fetchAPI(`/drawings/${id}/comments/${commentId}`, 'PATCH', { resolved }),
+    delete: (id: string, commentId: string) => fetchAPI(`/drawings/${id}/comments/${commentId}`, 'DELETE'),
+  },
+  shares: {
+    getContent: (shareId: string) => fetchAPI<DrawingContent>(`/shares/${shareId}`),
+  },
+  join: {
+    status: () => fetchAPI<{ needsSetup: boolean }>('/join/status'),
+    setup: (input: { orgName: string; name: string; email: string; password: string }) => fetchAPI<{ email: string }>('/join/setup', 'POST', input),
+    getInvite: (token: string) => fetchAPI<{ email: string; inviterName: string; orgName: string }>(`/join/invites/${token}`),
+    acceptInvite: (token: string, input: { name: string; password: string }) => fetchAPI<{ email: string }>(`/join/invites/${token}`, 'POST', input),
+  },
+  org: {
+    get: () => fetchAPI<Org>('/org'),
+    rename: (name: string) => fetchAPI('/org', 'PATCH', { name }),
+    invite: (email: string, role: 'admin' | 'member') => fetchAPI<{ link: string; email: string }>('/org/invites', 'POST', { email, role }),
+    deleteInvite: (id: string) => fetchAPI(`/org/invites/${id}`, 'DELETE'),
+    setRole: (userId: string, role: 'admin' | 'member') => fetchAPI(`/org/members/${userId}`, 'PATCH', { role }),
+    removeMember: (userId: string) => fetchAPI(`/org/members/${userId}`, 'DELETE'),
   },
 }
 
-export type Drawing = {
+export type ShareRole = 'viewer' | 'commenter' | 'editor'
+export type BoardRole = ShareRole | 'owner'
+export type OrgRole = 'owner' | 'admin' | 'member'
+
+export type BoardListItem = {
   id: string
   userId: string
+  ownerName: string
   title: string | null
-  r2Key: string
-  thumbnailKey: string | null
   isPublic: boolean | null
-  shareId: string | null
+  orgRole: ShareRole | null
   elementCount: number | null
   lastModified: string | null
+}
+
+export type BoardInfo = {
+  drawing: { id: string; title: string | null; isPublic: boolean | null; lastModified: string | null }
+  role: BoardRole
+  /** null for a visitor who opened a public link without an account */
+  me: { id: string; name: string } | null
+}
+
+export type BoardState = { rev: number; commentsRev: number; role: BoardRole; title: string | null }
+
+export type BoardAccess = {
+  orgName: string
+  orgRole: ShareRole | null
+  isPublic: boolean
+  people: { id: string; name: string; email: string; role: ShareRole | null }[]
+}
+
+export type BoardVersion = {
+  id: string
+  name: string | null
+  authorName: string | null
+  elementCount: number | null
   createdAt: string
+  isCurrent: boolean
+}
+
+export type BoardComment = {
+  id: string
+  parentId: string | null
+  authorId: string
+  authorName: string
+  body: string
+  x: number | null
+  y: number | null
+  elementId: string | null
+  dx: number | null
+  dy: number | null
+  resolvedAt: string | null
+  createdAt: string
+}
+
+export type CommentAnchor = { x: number; y: number; elementId?: string; dx?: number; dy?: number }
+export type NewComment = { body: string } & ({ parentId: string } | CommentAnchor)
+
+export type Org = {
+  name: string
+  me: { id: string; role: OrgRole }
+  members: { id: string; name: string; email: string; role: OrgRole }[]
+  invites: { id: string; email: string; role: OrgRole; expiresAt: string }[]
 }
 
 export type DrawingContent = {

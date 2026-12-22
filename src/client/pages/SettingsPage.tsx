@@ -24,7 +24,7 @@ export function SettingsPage() {
   const loadTokens = useCallback(async () => {
     const res = await fetch(`${API_BASE}/api-tokens`, { credentials: 'include' })
     if (res.ok) {
-      const data = await res.json()
+      const data = (await res.json()) as { tokens: ApiToken[] }
       setTokens(data.tokens)
     }
     setLoading(false)
@@ -45,7 +45,7 @@ export function SettingsPage() {
         body: JSON.stringify({ name: newTokenName.trim() }),
       })
       if (res.ok) {
-        const data = await res.json()
+        const data = (await res.json()) as { token: string }
         setNewTokenValue(data.token)
         setNewTokenName('')
         loadTokens()
@@ -85,7 +85,7 @@ export function SettingsPage() {
     {
       mcpServers: {
         flaredraw: {
-          url: 'https://draw.flared.au/api/mcp/message',
+          url: `${window.location.origin}/api/mcp/message`,
         },
       },
     },
@@ -97,7 +97,7 @@ export function SettingsPage() {
     {
       mcpServers: {
         flaredraw: {
-          url: 'https://draw.flared.au/api/mcp/message',
+          url: `${window.location.origin}/api/mcp/message`,
           headers: {
             Authorization: 'Bearer YOUR_TOKEN_HERE',
           },
@@ -109,7 +109,7 @@ export function SettingsPage() {
   )
 
   return (
-    <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950">
+    <div className="min-h-full bg-zinc-50 dark:bg-zinc-950">
       {/* Header */}
       <header className="border-b border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
         <div className="mx-auto flex max-w-3xl items-center justify-between px-6 py-4">
@@ -132,7 +132,7 @@ export function SettingsPage() {
         <section>
           <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">API Tokens</h2>
           <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-            Create tokens to access FlareDraw via the API or MCP.
+            Create tokens to access your boards via the API or MCP.
           </p>
 
           {/* New token display (shown once after creation) */}
@@ -217,7 +217,7 @@ export function SettingsPage() {
         <section>
           <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">MCP Configuration</h2>
           <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-            Add this to your Claude AI or Claude Code MCP settings to use FlareDraw tools.
+            Add this to your Claude AI or Claude Code MCP settings to use the board tools.
           </p>
 
           <h3 className="mt-4 text-sm font-medium text-zinc-900 dark:text-zinc-100">
@@ -261,15 +261,16 @@ export function SettingsPage() {
         <section>
           <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">API Usage</h2>
           <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-            Create diagrams programmatically and get shareable links.
+            Create diagrams programmatically. They are private unless you send "public": true.
           </p>
           <div className="mt-3">
-            <pre className="overflow-x-auto rounded-lg border border-zinc-200 bg-zinc-100 p-4 text-xs font-mono text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200">{`# Create a diagram with a share link
-curl -X POST https://draw.flared.au/api/v1/diagram \\
+            <pre className="overflow-x-auto rounded-lg border border-zinc-200 bg-zinc-100 p-4 text-xs font-mono text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200">{`# Create a diagram with a public link
+curl -X POST ${window.location.origin}/api/v1/diagram \\
   -H "Authorization: Bearer YOUR_TOKEN" \\
   -H "Content-Type: application/json" \\
   -d '{
     "title": "My Diagram",
+    "public": true,
     "elements": [
       {
         "type": "rectangle",
@@ -288,10 +289,11 @@ curl -X POST https://draw.flared.au/api/v1/diagram \\
 # Response:
 # {
 #   "drawingId": "abc123",
+#   "public": true,
 #   "shareId": "xyz789",
-#   "shareUrl": "https://draw.flared.au/s/xyz789",
-#   "pngUrl": "https://draw.flared.au/api/shares/xyz789/png",
-#   "editUrl": "https://draw.flared.au/draw/abc123"
+#   "shareUrl": "${window.location.origin}/s/xyz789",
+#   "pngUrl": "${window.location.origin}/api/shares/xyz789/png",
+#   "editUrl": "${window.location.origin}/draw/abc123"
 # }`}</pre>
           </div>
         </section>

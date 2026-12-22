@@ -5,17 +5,15 @@ import { DashboardPage } from './pages/DashboardPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { LoginPage } from './pages/LoginPage'
 import { SharedDrawingPage } from './pages/SharedDrawingPage'
+import { SetupPage } from './pages/SetupPage'
+import { InvitePage } from './pages/InvitePage'
+import { TeamPage } from './pages/TeamPage'
+import { FullPageMessage } from './components/FullPageMessage'
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { data: session, isPending } = useSession()
 
-  if (isPending) {
-    return (
-      <div className="flex min-h-screen items-center justify-center">
-        <div className="text-sm text-zinc-500">Loading...</div>
-      </div>
-    )
-  }
+  if (isPending) return <FullPageMessage>Loading...</FullPageMessage>
 
   if (!session) {
     return <Navigate to="/login" replace />
@@ -28,6 +26,8 @@ export function App() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
+      <Route path="/setup" element={<SetupPage />} />
+      <Route path="/invite/:token" element={<InvitePage />} />
       <Route path="/s/:shareId" element={<SharedDrawingPage />} />
       <Route
         path="/"
@@ -37,11 +37,13 @@ export function App() {
           </ProtectedRoute>
         }
       />
+      {/* Not protected: a board with a public link opens without an account */}
+      <Route path="/draw/:id" element={<DrawingPage />} />
       <Route
-        path="/draw/:id"
+        path="/team"
         element={
           <ProtectedRoute>
-            <DrawingPage />
+            <TeamPage />
           </ProtectedRoute>
         }
       />

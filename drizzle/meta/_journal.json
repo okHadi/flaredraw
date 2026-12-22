@@ -29,6 +29,13 @@
       "when": 1797832600000,
       "tag": "0003_d1_blob_storage",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797920000000,
+      "tag": "0004_team_sharing_history",
+      "breakpoints": true
     }
   ]
 }

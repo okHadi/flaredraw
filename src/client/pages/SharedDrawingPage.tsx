@@ -1,45 +1,33 @@
+import '@excalidraw/excalidraw/index.css'
 import { useState, useEffect } from 'react'
 import { useParams } from 'react-router-dom'
+import { Excalidraw } from '@excalidraw/excalidraw'
+import { FullPageMessage } from '@/client/components/FullPageMessage'
+import { useThemeContext } from '@/client/components/ThemeProvider'
 import { api, type DrawingContent } from '@/client/lib/api-client'
-import { DrawingCanvas } from '@/client/components/excalidraw/DrawingCanvas'
+import { errorMessage } from '@/client/lib/ui'
 
+/** Short public links (/s/...) from before boards had one link for everybody, and from the API. */
 export function SharedDrawingPage() {
-  const { shareId } = useParams<{ shareId: string }>()
+  const { shareId = '' } = useParams<{ shareId: string }>()
+  const { resolved: theme } = useThemeContext()
   const [content, setContent] = useState<DrawingContent | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState('')
 
   useEffect(() => {
-    if (!shareId) return
-
-    api.shares
-      .getContent(shareId)
-      .then((data) => {
-        setContent(data)
-        setLoading(false)
-      })
-      .catch((err) => {
-        setError(err instanceof Error ? err.message : 'Failed to load shared drawing')
-        setLoading(false)
-      })
+    api.shares.getContent(shareId).then(setContent, (err) => setError(errorMessage(err)))
   }, [shareId])
 
-  if (loading) {
-    return (
-      <div className="flex min-h-screen items-center justify-center">
-        <div className="text-sm text-zinc-500">Loading shared drawing...</div>
-      </div>
-    )
-  }
-
-  if (error) {
-    return (
-      <div className="flex min-h-screen items-center justify-center">
-        <div className="text-sm text-red-500">{error}</div>
-      </div>
-    )
-  }
-
-  // Render Excalidraw in view-only mode (no drawingId = no auto-save)
-  return <DrawingCanvas drawingId={null} initialData={content} viewMode />
+  if (error) return <FullPageMessage>{error}</FullPageMessage>
+  if (!content) return <FullPageMessage>Loading board...</FullPageMessage>
+  return (
+    <div className="h-dvh">
+      <Excalidraw
+        viewModeEnabled
+        theme={theme}
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        initialData={{ elements: content.elements, appState: content.appState, files: content.files, scrollToContent: true } as any}
+      />
+    </div>
+  )
 }

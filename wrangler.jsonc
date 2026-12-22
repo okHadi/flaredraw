@@ -19,6 +19,6 @@
     }
   ],
   "vars": {
-    "SIGNUP_ENABLED": "false"
+    "ALLOWED_EMAIL_DOMAINS": "contentstudio.io,d4interactive.io"
   }
 }

@@ -1,8 +1,10 @@
 import { useState, useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { api, type Drawing } from '@/client/lib/api-client'
-import { signOut } from '@/client/lib/auth'
+import { Link, useNavigate } from 'react-router-dom'
+import { Globe, Settings, Trash2, Users } from 'lucide-react'
+import { api, type BoardListItem } from '@/client/lib/api-client'
+import { signOut, useSession } from '@/client/lib/auth'
 import { useThemeContext } from '@/client/components/ThemeProvider'
+import { errorMessage, errorText, formatDate, heading, muted, primaryButton, secondaryButton } from '@/client/lib/ui'
 
 const themeIcons: Record<string, string> = {
   light: '\u2600\uFE0F',  // sun
@@ -10,28 +12,65 @@ const themeIcons: Record<string, string> = {
   system: '\uD83D\uDCBB',  // laptop
 }
 
+function BoardCard({ board, mine, onDelete }: { board: BoardListItem; mine: boolean; onDelete: () => void }) {
+  const title = board.title || 'Untitled'
+  return (
+    <li className="group relative rounded-lg border border-zinc-200 bg-white p-4 transition-shadow focus-within:ring-2 focus-within:ring-blue-500 hover:shadow-md dark:border-zinc-800 dark:bg-zinc-900">
+      <div className="mb-3 flex h-32 items-center justify-center rounded-md bg-zinc-100 text-lg text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+        {board.elementCount ?? 0} elements
+      </div>
+      <h3 className="truncate font-medium text-zinc-900 dark:text-zinc-100">
+        {/* The link covers the card */}
+        <Link to={`/draw/${board.id}`} className="outline-none after:absolute after:inset-0">{title}</Link>
+      </h3>
+      <p className={`mt-1 text-xs ${muted}`}>{formatDate(board.lastModified)}{!mine && `, by ${board.ownerName}`}</p>
+      {mine && (
+        <div className={`mt-2 flex h-6 items-center justify-between text-xs ${muted}`}>
+          <span className="flex items-center gap-3">
+            {board.isPublic && <span className="flex items-center gap-1"><Globe size={13} /> Public link</span>}
+            {board.orgRole && <span className="flex items-center gap-1"><Users size={13} /> Whole team</span>}
+          </span>
+          <button
+            onClick={onDelete}
+            className="relative z-10 rounded p-1 opacity-0 outline-none transition-opacity hover:text-red-600 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-blue-500 group-hover:opacity-100 pointer-coarse:opacity-100"
+            aria-label={`Delete ${title}`}
+          >
+            <Trash2 size={16} />
+          </button>
+        </div>
+      )}
+    </li>
+  )
+}
+
 export function DashboardPage() {
-  const [drawings, setDrawings] = useState<Drawing[]>([])
-  const [loading, setLoading] = useState(true)
+  const [boards, setBoards] = useState<BoardListItem[] | null>(null)
+  const [error, setError] = useState('')
   const navigate = useNavigate()
+  const { data: session } = useSession()
   const { theme, cycleTheme } = useThemeContext()
 
   useEffect(() => {
-    api.drawings.list().then((data) => {
-      setDrawings(data.drawings)
-      setLoading(false)
-    })
+    api.drawings.list().then((data) => setBoards(data.drawings), (err) => setError(errorMessage(err)))
   }, [])
 
   async function handleNew() {
-    const { id } = await api.drawings.create()
-    navigate(`/draw/${id}`)
+    try {
+      const { id } = await api.drawings.create()
+      navigate(`/draw/${id}`)
+    } catch (err) {
+      setError(errorMessage(err))
+    }
   }
 
-  async function handleDelete(id: string) {
-    if (!confirm('Delete this drawing?')) return
-    await api.drawings.delete(id)
-    setDrawings((prev) => prev.filter((d) => d.id !== id))
+  async function handleDelete(board: BoardListItem) {
+    if (!confirm(`Delete "${board.title || 'Untitled'}"? Its version history and comments are deleted too.`)) return
+    try {
+      await api.drawings.delete(board.id)
+      setBoards((prev) => prev && prev.filter((d) => d.id !== board.id))
+    } catch (err) {
+      setError(errorMessage(err))
+    }
   }
 
   function handleLogout() {
@@ -40,108 +79,39 @@ export function DashboardPage() {
     })
   }
 
-  function formatDate(dateStr: string | null) {
-    if (!dateStr) return 'Never'
-    return new Date(dateStr).toLocaleDateString('en-AU', {
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    })
-  }
+  const mine = boards?.filter((b) => b.userId === session?.user.id) ?? []
+  const shared = boards?.filter((b) => b.userId !== session?.user.id) ?? []
+  const section = (title: string, items: BoardListItem[], isMine: boolean) =>
+    items.length > 0 && (
+      <section className="space-y-4">
+        <h2 className={heading}>{title}</h2>
+        <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {items.map((b) => <BoardCard key={b.id} board={b} mine={isMine} onDelete={() => void handleDelete(b)} />)}
+        </ul>
+      </section>
+    )
 
   return (
-    <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950">
-      {/* Header */}
+    <div className="min-h-full bg-zinc-50 dark:bg-zinc-950">
       <header className="border-b border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
-        <div className="mx-auto flex max-w-5xl items-center justify-between px-6 py-4">
-          <h1 className="text-xl font-bold text-zinc-900 dark:text-zinc-100">FlareDraw</h1>
-          <div className="flex items-center gap-3">
-            <button
-              onClick={handleNew}
-              className="rounded-md bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
-            >
-              New Drawing
-            </button>
-            <button
-              onClick={cycleTheme}
-              className="rounded-md border border-zinc-300 px-3 py-2 text-sm text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-400 dark:hover:bg-zinc-800"
-              title={`Theme: ${theme}`}
-            >
-              {themeIcons[theme]}
-            </button>
-            <button
-              onClick={() => navigate('/settings')}
-              className="rounded-md border border-zinc-300 px-3 py-2 text-sm text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-400 dark:hover:bg-zinc-800"
-              title="Settings"
-            >
-              <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-                <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-              </svg>
-            </button>
-            <button
-              onClick={handleLogout}
-              className="rounded-md border border-zinc-300 px-3 py-2 text-sm text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-400 dark:hover:bg-zinc-800"
-            >
-              Sign out
-            </button>
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-6 py-4">
+          <h1 className={`text-xl ${heading}`}>Boards</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <button onClick={() => void handleNew()} className={primaryButton}>New board</button>
+            <Link to="/team" className={`flex items-center gap-1.5 ${secondaryButton}`}><Users size={15} /> Team</Link>
+            <button onClick={cycleTheme} className={secondaryButton} title={`Theme: ${theme}`} aria-label={`Theme: ${theme}`}>{themeIcons[theme]}</button>
+            <Link to="/settings" className={secondaryButton} title="Settings" aria-label="Settings"><Settings size={18} /></Link>
+            <button onClick={handleLogout} className={secondaryButton}>Sign out</button>
           </div>
         </div>
       </header>
 
-      {/* Content */}
-      <main className="mx-auto max-w-5xl px-6 py-8">
-        {loading ? (
-          <div className="text-center text-sm text-zinc-500">Loading drawings...</div>
-        ) : drawings.length === 0 ? (
-          <div className="py-20 text-center">
-            <p className="text-lg text-zinc-500 dark:text-zinc-400">No drawings yet</p>
-            <p className="mt-2 text-sm text-zinc-400 dark:text-zinc-500">
-              Click "New Drawing" to get started
-            </p>
-          </div>
-        ) : (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {drawings.map((drawing) => (
-              <div
-                key={drawing.id}
-                className="group cursor-pointer rounded-lg border border-zinc-200 bg-white p-4 transition-shadow hover:shadow-md dark:border-zinc-800 dark:bg-zinc-900"
-                onClick={() => navigate(`/draw/${drawing.id}`)}
-              >
-                {/* Placeholder for thumbnail */}
-                <div className="mb-3 flex h-32 items-center justify-center rounded-md bg-zinc-100 dark:bg-zinc-800">
-                  <span className="text-3xl text-zinc-300 dark:text-zinc-600">
-                    {drawing.elementCount ?? 0} elements
-                  </span>
-                </div>
-                <div className="flex items-start justify-between">
-                  <div className="min-w-0">
-                    <h3 className="truncate font-medium text-zinc-900 dark:text-zinc-100">
-                      {drawing.title || 'Untitled'}
-                    </h3>
-                    <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                      {formatDate(drawing.lastModified)}
-                    </p>
-                  </div>
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      handleDelete(drawing.id)
-                    }}
-                    className="ml-2 rounded p-1 text-zinc-400 opacity-0 transition-opacity hover:text-red-500 group-hover:opacity-100"
-                    title="Delete drawing"
-                  >
-                    <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                    </svg>
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
+      <main className="mx-auto max-w-5xl space-y-10 px-6 py-8">
+        {error && <p role="alert" className={errorText}>{error}</p>}
+        {!boards && !error && <p className={`text-center text-sm ${muted}`}>Loading boards...</p>}
+        {boards?.length === 0 && <p className={`py-20 text-center ${muted}`}>No boards yet. Press "New board" to start.</p>}
+        {section('My boards', mine, true)}
+        {section('Shared with me', shared, false)}
       </main>
     </div>
   )

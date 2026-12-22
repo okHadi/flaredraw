@@ -8,6 +8,7 @@ Excalidraw on Cloudflare. Uses `@excalidraw/excalidraw` npm package (not a full 
 pnpm dev              # Start dev server (Vite + Cloudflare plugin)
 pnpm build            # Production build
 pnpm deploy           # Build + wrangler deploy
+pnpm test             # Build, then unit + API tests against a local Worker
 pnpm db:generate      # Generate Drizzle migrations
 pnpm db:migrate:local # Apply migrations locally
 pnpm db:migrate:remote # Apply migrations to production D1
@@ -17,9 +18,8 @@ pnpm db:migrate:remote # Apply migrations to production D1
 
 - **Frontend**: React 19 + Excalidraw npm package + React Router + Tailwind v4 + shadcn/ui
 - **Backend**: Hono on Cloudflare Workers
-- **Database**: D1 (metadata via Drizzle) + R2 (drawing content)
-- **Auth**: better-auth with Google OAuth (D1 binding, NOT drizzleAdapter). No email/password.
-- **Domain**: draw.flared.au
+- **Database**: D1 for everything. `src/server/storage.ts` stands in for R2 (PNG files); board content goes through `modules/drawings/store.ts`
+- **Auth**: better-auth with email and password (D1 binding, NOT drizzleAdapter). Sign-up is off: accounts come only from first-run setup and invite links (`modules/org/join-routes.ts`)
 
 ## Key Patterns
 
@@ -27,16 +27,19 @@ pnpm db:migrate:remote # Apply migrations to production D1
 - Import Excalidraw CSS before Tailwind to avoid style conflicts
 - `window.EXCALIDRAW_ASSET_PATH = '/fonts/'` must be set before component mounts (in index.html)
 - Use `getSceneVersion()` to debounce onChange (fires on every cursor move)
-- Store `serializeAsJSON()` output directly in R2: standard .excalidraw format
+- **Access**: every board route must go through `getBoard()` in `modules/drawings/access.ts`. It is the only place that decides roles. Boards are private by default; never make one public unless the caller asked for it.
+- **Saving**: never overwrite content directly. The editor saves with `?baseRev=N` (409 on conflict, then it merges). Everything else (API, MCP, restore) uses `replaceContent()`, which raises element versions so open tabs accept the change instead of undoing it.
+- Content sent to viewers goes through `visibleScene()`, because saved boards keep deleted elements for a day.
+- Migrations after 0002 are written by hand (`drizzle/*.sql` + `meta/_journal.json`), so do not trust a `db:generate` diff.
 - Login redirect: `window.location.href`, not `navigate()` (SPA race condition)
 - `run_worker_first` in wrangler.jsonc must include ALL non-asset Worker routes, not just `/api/*`. OAuth (`/.well-known/*`, `/oauth/*`) and any future server routes need explicit entries or the SPA fallback serves `index.html`.
 
 ## Auth
 
-Three authentication methods:
-- **Web UI**: Google OAuth via better-auth session cookies
+Only team members (`members` table) count as signed in. Three authentication methods:
+- **Web UI**: email + password, better-auth session cookies
 - **API tokens**: Bearer token auth with `fd_` prefixed tokens (SHA-256 hashed in D1)
-- **MCP OAuth 2.1**: Full OAuth flow for Claude AI: discovery, dynamic client registration, PKCE, Google OAuth proxy. Tokens stored as SHA-256 hashes in `mcp_oauth_tokens` table.
+- **MCP OAuth 2.1**: Full OAuth flow for Claude AI: discovery, dynamic client registration, PKCE, Google OAuth proxy (needs GOOGLE_CLIENT_ID/SECRET, only for people already in the team). Tokens stored as SHA-256 hashes in `mcp_oauth_tokens` table.
 
 Dual-auth middleware in `src/server/middleware/auth.ts` supports all three methods. Token management (Settings page) is session-only: can't manage tokens via tokens.
 
@@ -47,10 +50,18 @@ Dual-auth middleware in `src/server/middleware/auth.ts` supports all three metho
 | `GET /api/health` | None | Health check |
 | `GET /api/mcp` | None | MCP server info (discovery) |
 | `POST /api/mcp/message` | Bearer/Session/OAuth | MCP Streamable HTTP (JSON-RPC) |
-| `GET /api/drawings` | Bearer/Session/OAuth | List user's drawings |
+| `GET /api/join/status`, `POST /api/join/setup` | None | First-run setup |
+| `GET/POST /api/join/invites/:token` | None | Open / accept an invite |
+| `/api/org`, `/api/org/invites`, `/api/org/members` | Session only | Team management (owner, admins) |
+| `GET /api/drawings` | Bearer/Session/OAuth | Own boards and boards shared with the user |
+| `GET /api/drawings/:id`, `/content`, `/state` | Viewer, or none if public | Board, content, revision |
+| `PUT /api/drawings/:id/content[?baseRev=N]` | Editor | Save (with baseRev) or replace the board |
+| `/api/drawings/:id/access` | Owner | Sharing |
+| `/api/drawings/:id/versions` | Editor | Version history |
+| `/api/drawings/:id/comments` | Commenter | Comments |
 | `POST /api/drawings` | Bearer/Session/OAuth | Create drawing (accepts optional elements/title) |
-| `POST /api/v1/diagram` | Bearer/Session/OAuth | Create + share in one step (returns URLs) |
-| `GET /api/shares/:id/png` | None | Serve cached PNG |
+| `POST /api/v1/diagram` | Bearer/Session/OAuth | Create in one step. Private unless `"public": true` |
+| `GET /api/shares/:id`, `/png` | None | Content and PNG of a public board |
 | `PUT /api/shares/:id/png` | Bearer/Session/OAuth | Upload client-generated PNG |
 | `POST /api/shares/:id/png` | Bearer/Session/OAuth | Trigger server-side PNG via Browser Rendering |
 | `GET /api/api-tokens` | Session only | List tokens |
@@ -81,7 +92,7 @@ Streamable HTTP at `/api/mcp/message`. Stateless mode (fresh server per request,
 {
   "mcpServers": {
     "flaredraw": {
-      "url": "https://draw.flared.au/api/mcp/message"
+      "url": "https://<your-domain>/api/mcp/message"
     }
   }
 }
@@ -92,7 +103,7 @@ Streamable HTTP at `/api/mcp/message`. Stateless mode (fresh server per request,
 {
   "mcpServers": {
     "flaredraw": {
-      "url": "https://draw.flared.au/api/mcp/message",
+      "url": "https://<your-domain>/api/mcp/message",
       "headers": { "Authorization": "Bearer YOUR_TOKEN_HERE" }
     }
   }
@@ -111,12 +122,12 @@ Two paths for PNG generation:
 src/
   client/          # React SPA
     components/    # UI components
-    hooks/         # Custom hooks (useAutoSave, useDrawing)
-    pages/         # Route pages (Dashboard, Drawing, Settings, Login, SharedDrawing)
+    hooks/         # Custom hooks (useBoardSync: save, poll, merge)
+    pages/         # Route pages (Dashboard, Drawing, Team, Settings, Login, Setup, Invite, SharedDrawing)
     layouts/       # Dashboard + Editor layouts
     lib/           # API client, auth client, utils
   server/          # Hono Worker
-    modules/       # Feature modules (auth, drawings, shares, api-tokens, api, mcp, export)
+    modules/       # Feature modules (auth, org, drawings, shares, api-tokens, api, mcp, export)
     db/            # Drizzle schema + MCP OAuth tables (mcpOAuthClients, mcpOAuthCodes, mcpOAuthTokens)
     middleware/    # Auth (triple: session + Bearer token + MCP OAuth)
 ```

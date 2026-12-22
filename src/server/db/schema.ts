@@ -1,4 +1,4 @@
-import { sqliteTable, text, integer } from 'drizzle-orm/sqlite-core'
+import { sqliteTable, text, integer, real, primaryKey } from 'drizzle-orm/sqlite-core'
 import { sql } from 'drizzle-orm'
 
 // ─── Auth tables (managed by better-auth, defined here for reference) ───
@@ -95,6 +95,33 @@ export const mcpOAuthTokens = sqliteTable('mcp_oauth_tokens', {
   refreshExpiresAt: integer('refresh_expires_at'),
 })
 
+// ─── Team (one organization per deployment) ───
+
+export type OrgRole = 'owner' | 'admin' | 'member'
+export type ShareRole = 'viewer' | 'commenter' | 'editor'
+
+export const organization = sqliteTable('organization', {
+  id: integer('id').primaryKey(), // always 1
+  name: text('name').notNull(),
+  createdAt: text('created_at').notNull(),
+})
+
+export const members = sqliteTable('members', {
+  userId: text('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  role: text('role').$type<OrgRole>().notNull(),
+  createdAt: text('created_at').notNull(),
+})
+
+export const invites = sqliteTable('invites', {
+  id: text('id').primaryKey(),
+  email: text('email').notNull().unique(),
+  role: text('role').$type<OrgRole>().notNull(),
+  tokenHash: text('token_hash').notNull().unique(),
+  invitedBy: text('invited_by').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  expiresAt: text('expires_at').notNull(),
+  createdAt: text('created_at').notNull(),
+})
+
 // ─── Application tables ───
 
 export const drawings = sqliteTable('drawings', {
@@ -107,6 +134,13 @@ export const drawings = sqliteTable('drawings', {
   shareId: text('share_id').unique(),
   elementCount: integer('element_count').default(0),
   lastModified: text('last_modified'),
+  /** Access for the whole team. null = only people added by name. */
+  orgRole: text('org_role').$type<ShareRole>(),
+  /** Goes up by one on every content save. Used to detect two people saving at once. */
+  rev: integer('rev').notNull().default(0),
+  commentsRev: integer('comments_rev').notNull().default(0),
+  updatedBy: text('updated_by'),
+  lastVersionAt: text('last_version_at'),
   createdAt: text('created_at').notNull().default(sql`(datetime('now'))`),
 })
 
@@ -117,4 +151,36 @@ export const shares = sqliteTable('shares', {
   createdAt: text('created_at').notNull().default(sql`(datetime('now'))`),
   expiresAt: text('expires_at'),
   viewCount: integer('view_count').default(0),
+})
+
+export const drawingMembers = sqliteTable('drawing_members', {
+  drawingId: text('drawing_id').notNull().references(() => drawings.id, { onDelete: 'cascade' }),
+  userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  role: text('role').$type<ShareRole>().notNull(),
+}, (t) => [primaryKey({ columns: [t.drawingId, t.userId] })])
+
+export const drawingVersions = sqliteTable('drawing_versions', {
+  id: text('id').primaryKey(),
+  drawingId: text('drawing_id').notNull().references(() => drawings.id, { onDelete: 'cascade' }),
+  rev: integer('rev').notNull(),
+  name: text('name'),
+  authorId: text('author_id'),
+  elementCount: integer('element_count'),
+  blobKey: text('blob_key').notNull(),
+  createdAt: text('created_at').notNull(),
+})
+
+export const comments = sqliteTable('comments', {
+  id: text('id').primaryKey(),
+  drawingId: text('drawing_id').notNull().references(() => drawings.id, { onDelete: 'cascade' }),
+  parentId: text('parent_id'),
+  authorId: text('author_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  body: text('body').notNull(),
+  x: real('x'),
+  y: real('y'),
+  elementId: text('element_id'),
+  dx: real('dx'),
+  dy: real('dy'),
+  resolvedAt: text('resolved_at'),
+  createdAt: text('created_at').notNull(),
 })

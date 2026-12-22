@@ -1,10 +1,21 @@
 @import 'tailwindcss';
 
+/* The theme button sets .dark on <html> (useTheme.ts) */
+@custom-variant dark (&:where(.dark, .dark *));
+
 html,
 body,
 #root {
   height: 100%;
   margin: 0;
   padding: 0;
+}
+
+/* Pages scroll here. The board page fills the screen and never does. */
+body {
   overflow: hidden;
+}
+
+#root {
+  overflow: auto;
 }

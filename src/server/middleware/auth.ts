@@ -2,10 +2,19 @@ import type { Context, Next } from 'hono'
 import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/d1'
 import { createAuth } from '../modules/auth'
-import { apiTokens, mcpOAuthTokens } from '../db/schema'
-import { users } from '../db/schema'
+import { apiTokens, mcpOAuthTokens, members, users } from '../db/schema'
+import type { AuthMethod, User } from '../types'
 
-export type AuthMethod = 'session' | 'api-token' | 'mcp-oauth'
+/** Only current team members count as signed in, so removing a person cuts off every session and token at once. */
+async function findMember(d1: D1Database, userId: string): Promise<User | null> {
+  const [user] = await drizzle(d1)
+    .select({ id: users.id, name: users.name, email: users.email, orgRole: members.role })
+    .from(members)
+    .innerJoin(users, eq(users.id, members.userId))
+    .where(eq(members.userId, userId))
+    .limit(1)
+  return user ?? null
+}
 
 /**
  * Hash a token string using SHA-256.
@@ -39,9 +48,9 @@ export async function generateToken(): Promise<{ raw: string; hash: string; pref
 /**
  * Dual-auth middleware: supports Bearer token OR session cookie.
  * Sets c.var.user and c.var.authMethod on success.
+ * With `optional`, a visitor who is not signed in passes with user = null (for public links).
  */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function authMiddleware() {
+export function authMiddleware({ optional = false } = {}) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return async (c: Context<any>, next: Next) => {
     const authHeader = c.req.header('Authorization')
@@ -70,11 +79,7 @@ export function authMiddleware() {
         }
 
         // Look up user
-        const [user] = await db
-          .select({ id: users.id, name: users.name, email: users.email })
-          .from(users)
-          .where(eq(users.id, tokenRecord.userId))
-          .limit(1)
+        const user = await findMember(c.env.DB, tokenRecord.userId)
 
         if (!user) {
           return c.json({ error: 'Token user not found' }, 401)
@@ -109,11 +114,7 @@ export function authMiddleware() {
         }
 
         // Look up user
-        const [user] = await db
-          .select({ id: users.id, name: users.name, email: users.email })
-          .from(users)
-          .where(eq(users.id, oauthToken.userId))
-          .limit(1)
+        const user = await findMember(c.env.DB, oauthToken.userId)
 
         if (!user) {
           return c.json({ error: 'Token user not found' }, 401)
@@ -131,11 +132,12 @@ export function authMiddleware() {
     // Fall back to session cookie
     const auth = createAuth(c)
     const session = await auth.api.getSession({ headers: c.req.raw.headers })
-    if (!session?.user) {
+    const user = session?.user ? await findMember(c.env.DB, session.user.id) : null
+    if (!user && !optional) {
       return c.json({ error: 'Unauthorized' }, 401)
     }
 
-    c.set('user', session.user)
+    c.set('user', user)
     c.set('authMethod', 'session' as AuthMethod)
     return next()
   }
@@ -151,11 +153,12 @@ export function sessionOnlyMiddleware() {
   return async (c: Context<any>, next: Next) => {
     const auth = createAuth(c)
     const session = await auth.api.getSession({ headers: c.req.raw.headers })
-    if (!session?.user) {
+    const user = session?.user ? await findMember(c.env.DB, session.user.id) : null
+    if (!user) {
       return c.json({ error: 'Unauthorized — session required' }, 401)
     }
 
-    c.set('user', session.user)
+    c.set('user', user)
     c.set('authMethod', 'session' as AuthMethod)
     return next()
   }

@@ -1,8 +1,8 @@
 import { Hono } from 'hono'
-import { eq, and } from 'drizzle-orm'
+import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/d1'
 import { hashToken } from '../../middleware/auth'
-import { mcpOAuthClients, mcpOAuthCodes, mcpOAuthTokens, users, accounts } from '../../db/schema'
+import { mcpOAuthClients, mcpOAuthCodes, mcpOAuthTokens, members, users } from '../../db/schema'
 
 type Bindings = {
   DB: D1Database
@@ -233,42 +233,18 @@ oauthRoutes.get('/callback', async (c) => {
     return c.text('Failed to get user info from Google', 500)
   }
 
-  const googleUser = await userInfoRes.json<{ email: string; name: string; picture?: string }>()
+  const googleUser = await userInfoRes.json<{ email: string; verified_email?: boolean }>()
 
-  // Find or create user
-  let [user] = await db
+  // Only people who are already in the team may connect. New people join through an invite link.
+  const [user] = await db
     .select({ id: users.id })
     .from(users)
-    .where(eq(users.email, googleUser.email))
+    .innerJoin(members, eq(members.userId, users.id))
+    .where(eq(users.email, googleUser.email.toLowerCase()))
     .limit(1)
 
-  if (!user) {
-    // Auto-create account for new users coming through MCP OAuth
-    const userId = randomString(16)
-    const accountId = randomString(16)
-    const now = new Date().toISOString()
-
-    await db.insert(users).values({
-      id: userId,
-      name: googleUser.name || googleUser.email.split('@')[0],
-      email: googleUser.email,
-      emailVerified: true,
-      image: googleUser.picture || null,
-      createdAt: now,
-      updatedAt: now,
-    })
-
-    await db.insert(accounts).values({
-      id: accountId,
-      accountId: googleUser.email,
-      providerId: 'google',
-      userId,
-      createdAt: now,
-      updatedAt: now,
-    })
-
-    user = { id: userId }
-    console.log(JSON.stringify({ event: 'mcp_oauth_user_created', email: googleUser.email, userId }))
+  if (!user || !googleUser.verified_email) {
+    return c.text('This Google account is not part of the team. Ask your admin for an invite link.', 403)
   }
 
   // Generate our own authorization code

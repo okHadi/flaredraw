@@ -2,26 +2,44 @@
 
 > **This fork** runs on the Cloudflare **free plan**:
 > - Drawings are stored in **D1** (`src/server/storage.ts`), so no R2 bucket or card is needed. One drawing can be up to 2 MB.
-> - Login is **email and password** (no Google Cloud setup). Only `@contentstudio.io` and `@d4interactive.io` emails can hold an account (`src/server/modules/auth/index.ts`).
-> - Passwords use PBKDF2 through WebCrypto, which fits the free plan's CPU limit.
+> - Login is **email and password** (no Google Cloud setup). Passwords use PBKDF2 through WebCrypto, which fits the free plan's CPU limit.
+> - It has a **team**: one organization per deployment, invite links, boards shared by role, comments and version history (see [Team features](#team-features)).
 >
-> **Deploy:** `npx wrangler d1 create <db-name>`, put the id in `wrangler.jsonc`, run `npx wrangler d1 migrations apply <db-name> --remote`, set the `BETTER_AUTH_SECRET` and `BETTER_AUTH_URL` secrets, then `npx vite build && npx wrangler deploy`.
->
-> **Accounts:** sign-up is off. To add a person, deploy once with `--var SIGNUP_ENABLED:true`, create the account with `POST /api/auth/sign-up/email` (`{email, password, name}`), then deploy again without the flag.
+> **Deploy:** `npx wrangler d1 create <db-name>`, put the id in `wrangler.jsonc`, set `ALLOWED_EMAIL_DOMAINS` there (or remove it to allow any email), run `npx wrangler d1 migrations apply <db-name> --remote`, set the `BETTER_AUTH_SECRET` and `BETTER_AUTH_URL` secrets, then `npx vite build && npx wrangler deploy`. Open the site right away: **the first visitor creates the organization and becomes its owner.**
 
 Excalidraw on Cloudflare. A self-hosted drawing and diagramming tool powered by the [@excalidraw/excalidraw](https://www.npmjs.com/package/@excalidraw/excalidraw) npm package, running entirely on Cloudflare Workers.
-
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/jezweb/flaredraw)
 
 ## Features
 
 - Full Excalidraw editor (shapes, freehand, text, images, libraries)
-- Auto-save to Cloudflare R2 (standard `.excalidraw` format)
-- Drawing dashboard with grid view
-- Share links with read-only snapshots
-- Google OAuth sign-in via better-auth
+- Auto-save (standard `.excalidraw` format)
+- Organization with invite links
+- Private boards by default, shared by role (viewer, commenter, editor) or with a public link
+- Several people can edit one board at the same time
+- Comments, and version history with restore
 - Dark/light/system theme
 - Zero cold starts on Cloudflare Workers
+
+## Team features
+
+**Organization.** The first visitor sets up the organization with their own email and password. The owner and admins invite people on the Team page. The app sends no email: you get a link to pass on. It works once, for that email, for 7 days. Inviting the same email again replaces the link. Removing a person signs them out everywhere and moves their boards to the owner.
+
+**Sharing.** A new board is private. The board's owner can add teammates by name, open it to the whole team, or turn on the public link (view only, no account needed). All of it uses one address, `/draw/<id>`.
+
+| Role | View | Comment | Edit, rename, version history | Share, delete |
+|------|------|---------|-------------------------------|---------------|
+| Viewer, or anyone with a public link | yes | | | |
+| Commenter | yes | yes | | |
+| Editor | yes | yes | yes | |
+| Owner | yes | yes | yes | yes |
+
+**Editing together.** Open tabs ask for changes every 4 seconds (15 when idle) and merge them per element. A save that is based on an older revision is refused, merged in the browser and sent again, so nobody overwrites a teammate.
+
+**Version history.** While a board is edited, a version is kept about every 10 minutes, and right before a save that removes a lot. Versions are gzipped and images are stored once per board. All versions stay for a day, then one per hour for a week, then one per day for 90 days. Versions with a name stay until the board is deleted.
+
+## Tests
+
+`pnpm test` builds the app and runs the API tests against a local Worker with an empty database.
 
 ## Stack
 
@@ -30,8 +48,8 @@ Excalidraw on Cloudflare. A self-hosted drawing and diagramming tool powered by 
 | Frontend | React 19 + Excalidraw + React Router |
 | API | Hono on Cloudflare Workers |
 | Database | D1 (SQLite) via Drizzle ORM |
-| Storage | R2 (drawing content as `.excalidraw` JSON) |
-| Auth | better-auth with Google OAuth |
+| Storage | D1 (drawing content as `.excalidraw` JSON) |
+| Auth | better-auth with email and password |
 | Styling | Tailwind v4 + shadcn/ui |
 | Build | Vite + @cloudflare/vite-plugin |
 
@@ -42,12 +60,11 @@ Excalidraw on Cloudflare. A self-hosted drawing and diagramming tool powered by 
 - Node.js 18+
 - pnpm
 - Cloudflare account
-- Google Cloud OAuth credentials
 
 ### Install
 
 ```bash
-git clone https://github.com/jezweb/flaredraw.git
+git clone https://github.com/okHadi/flaredraw.git
 cd flaredraw
 pnpm install
 ```
@@ -59,19 +76,9 @@ Create `.dev.vars` with your credentials:
 ```
 BETTER_AUTH_SECRET=<random-secret>
 BETTER_AUTH_URL=http://localhost:5173
-GOOGLE_CLIENT_ID=<your-google-client-id>
-GOOGLE_CLIENT_SECRET=<your-google-client-secret>
 ```
 
 Generate a secret: `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`
-
-### Google OAuth setup
-
-1. Go to [Google Cloud Console](https://console.cloud.google.com/apis/credentials)
-2. Create an OAuth 2.0 Client ID (Web application)
-3. Add authorised JavaScript origins: `http://localhost:5173`
-4. Add authorised redirect URI: `http://localhost:5173/api/auth/callback/google`
-5. Copy the Client ID and Client Secret to `.dev.vars`
 
 ### Database
 
@@ -99,25 +106,20 @@ pnpm db:migrate:remote
 # Set secrets
 npx wrangler secret put BETTER_AUTH_SECRET
 npx wrangler secret put BETTER_AUTH_URL
-npx wrangler secret put GOOGLE_CLIENT_ID
-npx wrangler secret put GOOGLE_CLIENT_SECRET
 
 # Deploy
 pnpm deploy
 ```
-
-Add your production domain to the Google OAuth authorised origins and redirect URIs.
 
 ## How it works
 
 FlareDraw uses the Excalidraw npm package (not a fork) as its drawing engine. The integration surface is small:
 
 - `onChange` with `getSceneVersion()` debouncing for auto-save
-- `serializeAsJSON()` to store drawings in standard `.excalidraw` format on R2
-- `initialData` to restore drawings from R2
-- Share links create immutable R2 snapshots with a separate key
+- `reconcileElements()` to merge changes from teammates
+- `initialData` to load drawings
 
-Drawing metadata (title, timestamps, user) lives in D1. The actual drawing content lives in R2 as standard Excalidraw JSON, so you can export and import with the official Excalidraw app.
+Drawings are stored as standard Excalidraw JSON, so you can export and import with the official Excalidraw app.
 
 ## Licence
 

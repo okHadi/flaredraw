@@ -1,201 +1,332 @@
-import { Hono } from 'hono'
-import { nanoid } from 'nanoid'
-import { eq, desc } from 'drizzle-orm'
+import { Hono, type Context } from 'hono'
+import { and, asc, eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/d1'
-import { drawings } from '../../db/schema'
+import { nanoid } from 'nanoid'
+import { comments, drawingMembers, drawings, members, organization, users } from '../../db/schema'
+import type { MaybeAuthedEnv, User } from '../../types'
+import { atLeast, getBoard, isShareRole, type BoardRole } from './access'
+import { visibleScene, type Scene } from './scene'
+import {
+  BoardTooLargeError,
+  createBoard,
+  deleteBoard,
+  listBoards,
+  listVersions,
+  loadContent,
+  loadVersion,
+  replaceContent,
+  restoreVersion,
+  saveContent,
+  setPublic,
+  snapshot,
+} from './store'
 
-type Bindings = {
-  DB: D1Database
-  STORAGE: R2Bucket
+type Ctx = Context<MaybeAuthedEnv>
+
+const drawingRoutes = new Hono<MaybeAuthedEnv>()
+
+drawingRoutes.onError((err, c) => {
+  if (err instanceof BoardTooLargeError) return c.json({ error: err.message }, 413)
+  if (err instanceof SyntaxError) return c.json({ error: 'The request body is not valid JSON.' }, 400)
+  console.error(JSON.stringify({ event: 'drawing_route_error', path: c.req.path, error: String(err) }))
+  return c.json({ error: 'Something went wrong. Try again.' }, 500)
+})
+
+/** Every route except reading a public board goes through here, so a visitor can never get past "viewer". */
+async function board(c: Ctx, needed: BoardRole) {
+  const user = c.get('user')
+  const found = await getBoard(c.env.DB, c.req.param('id')!, user?.id ?? null, needed)
+  return found && { ...found, user }
 }
 
-type Variables = {
-  user: { id: string; name: string; email: string }
-}
+const denied = (c: Ctx) =>
+  c.get('user')
+    ? c.json({ error: 'This board does not exist, or you do not have access to it.' }, 404)
+    : c.json({ error: 'Sign in to open this board.' }, 401)
 
-const drawingRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>()
+// ─── Boards ───
 
-// List user's drawings
 drawingRoutes.get('/', async (c) => {
   const user = c.get('user')
-  const db = drizzle(c.env.DB)
-
-  const results = await db
-    .select()
-    .from(drawings)
-    .where(eq(drawings.userId, user.id))
-    .orderBy(desc(drawings.lastModified))
-
-  return c.json({ drawings: results })
+  if (!user) return denied(c)
+  return c.json({ drawings: await listBoards(c.env.DB, user.id) })
 })
 
-// Create new drawing — optionally accepts content and title
+// Create new drawing, optionally with content and title
 drawingRoutes.post('/', async (c) => {
   const user = c.get('user')
-  const db = drizzle(c.env.DB)
-  const id = nanoid(12)
-  const r2Key = `drawings/${user.id}/${id}.excalidraw`
-
-  // Parse optional body (may be empty for UI-created drawings)
-  let body: { title?: string; elements?: unknown[]; appState?: Record<string, unknown>; files?: Record<string, unknown> } = {}
-  try {
-    body = await c.req.json()
-  } catch {
-    // Empty body is fine — creates empty drawing
-  }
-
-  const elements = Array.isArray(body.elements) ? body.elements : []
-  const title = body.title?.trim() || 'Untitled'
-
-  const drawingContent = JSON.stringify({
-    type: 'excalidraw',
-    version: 2,
-    source: 'flaredraw',
-    elements,
-    appState: { viewBackgroundColor: '#ffffff', ...body.appState },
-    files: body.files || {},
-  })
-
-  await c.env.STORAGE.put(r2Key, drawingContent, {
-    httpMetadata: { contentType: 'application/json' },
-  })
-
-  const now = new Date().toISOString()
-  await db.insert(drawings).values({
-    id,
-    userId: user.id,
-    title,
-    r2Key,
-    elementCount: elements.length,
-    lastModified: now,
-  })
-
-  return c.json({ id, r2Key }, 201)
+  if (!user) return denied(c)
+  const body = (await c.req.text()) || '{}'
+  const { id } = await createBoard(c.env.DB, user.id, JSON.parse(body))
+  return c.json({ id }, 201)
 })
 
-// Get drawing metadata
 drawingRoutes.get('/:id', async (c) => {
-  const user = c.get('user')
-  const db = drizzle(c.env.DB)
-  const id = c.req.param('id')
-
-  const [drawing] = await db
-    .select()
-    .from(drawings)
-    .where(eq(drawings.id, id))
-    .limit(1)
-
-  if (!drawing || drawing.userId !== user.id) {
-    return c.json({ error: 'Not found' }, 404)
-  }
-
-  return c.json({ drawing })
-})
-
-// Get drawing content from R2
-drawingRoutes.get('/:id/content', async (c) => {
-  const user = c.get('user')
-  const db = drizzle(c.env.DB)
-  const id = c.req.param('id')
-
-  const [drawing] = await db
-    .select()
-    .from(drawings)
-    .where(eq(drawings.id, id))
-    .limit(1)
-
-  if (!drawing || drawing.userId !== user.id) {
-    return c.json({ error: 'Not found' }, 404)
-  }
-
-  const object = await c.env.STORAGE.get(drawing.r2Key)
-  if (!object) {
-    return c.json({ error: 'Drawing content not found' }, 404)
-  }
-
-  const content = await object.text()
-  return c.json(JSON.parse(content))
-})
-
-// Save drawing content to R2
-drawingRoutes.put('/:id/content', async (c) => {
-  const user = c.get('user')
-  const db = drizzle(c.env.DB)
-  const id = c.req.param('id')
-
-  const [drawing] = await db
-    .select()
-    .from(drawings)
-    .where(eq(drawings.id, id))
-    .limit(1)
-
-  if (!drawing || drawing.userId !== user.id) {
-    return c.json({ error: 'Not found' }, 404)
-  }
-
-  const body = await c.req.json()
-  const elementCount = Array.isArray(body.elements) ? body.elements.length : 0
-  const now = new Date().toISOString()
-
-  // Save content to R2
-  await c.env.STORAGE.put(drawing.r2Key, JSON.stringify(body), {
-    httpMetadata: { contentType: 'application/json' },
+  const found = await board(c, 'viewer')
+  if (!found) return denied(c)
+  const { drawing, role, user } = found
+  return c.json({
+    drawing: user
+      ? { id: drawing.id, userId: drawing.userId, title: drawing.title, isPublic: drawing.isPublic, orgRole: drawing.orgRole, shareId: drawing.shareId, elementCount: drawing.elementCount, lastModified: drawing.lastModified, createdAt: drawing.createdAt }
+      : { id: drawing.id, title: drawing.title, isPublic: drawing.isPublic, lastModified: drawing.lastModified },
+    role,
+    me: user && { id: user.id, name: user.name },
   })
-
-  // Update metadata in D1
-  await db
-    .update(drawings)
-    .set({ elementCount, lastModified: now })
-    .where(eq(drawings.id, id))
-
-  return c.json({ saved: true, elementCount, lastModified: now })
 })
 
-// Update drawing metadata (title, etc.)
+/** Small answer that open tabs ask for every few seconds. */
+drawingRoutes.get('/:id/state', async (c) => {
+  const found = await board(c, 'viewer')
+  if (!found) return denied(c)
+  const { drawing, role } = found
+  return c.json({ rev: drawing.rev, commentsRev: atLeast(role, 'commenter') ? drawing.commentsRev : 0, role, title: drawing.title })
+})
+
 drawingRoutes.patch('/:id', async (c) => {
-  const user = c.get('user')
-  const db = drizzle(c.env.DB)
-  const id = c.req.param('id')
-
-  const [drawing] = await db
-    .select()
-    .from(drawings)
-    .where(eq(drawings.id, id))
-    .limit(1)
-
-  if (!drawing || drawing.userId !== user.id) {
-    return c.json({ error: 'Not found' }, 404)
-  }
-
-  const { title } = await c.req.json()
-  await db
+  const found = await board(c, 'editor')
+  if (!found) return denied(c)
+  const { title } = await c.req.json<{ title?: string }>()
+  if (typeof title !== 'string') return c.json({ error: 'Enter a title.' }, 400)
+  await drizzle(c.env.DB)
     .update(drawings)
-    .set({ title, lastModified: new Date().toISOString() })
-    .where(eq(drawings.id, id))
-
+    .set({ title: title.trim().slice(0, 200) || 'Untitled' })
+    .where(eq(drawings.id, found.drawing.id))
   return c.json({ updated: true })
 })
 
-// Delete drawing
 drawingRoutes.delete('/:id', async (c) => {
-  const user = c.get('user')
-  const db = drizzle(c.env.DB)
-  const id = c.req.param('id')
+  const found = await board(c, 'owner')
+  if (!found) return denied(c)
+  await deleteBoard(c.env.DB, found.drawing)
+  return c.json({ deleted: true })
+})
 
-  const [drawing] = await db
-    .select()
-    .from(drawings)
-    .where(eq(drawings.id, id))
-    .limit(1)
+// ─── Content ───
 
-  if (!drawing || drawing.userId !== user.id) {
-    return c.json({ error: 'Not found' }, 404)
+const json = (body: string, status = 200, headers: Record<string, string> = {}) =>
+  new Response(body, { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers } })
+
+drawingRoutes.get('/:id/content', async (c) => {
+  const found = await board(c, 'viewer')
+  if (!found) return denied(c)
+  const content = await loadContent(c.env.DB, found.drawing.id)
+  if (!content) return c.json({ error: 'Drawing content not found' }, 404)
+  // Editors need the deleted markers to merge. Everyone else must not see deleted content.
+  const body = atLeast(found.role, 'editor') ? content.json : JSON.stringify(visibleScene(JSON.parse(content.json) as Scene))
+  return json(body, 200, { 'X-Board-Rev': String(content.rev) })
+})
+
+/**
+ * With ?baseRev=N (the web editor): saves only if the board is still at revision N. Otherwise it
+ * answers 409 with the newer content, and the editor merges and tries again.
+ * Without it (scripts): replaces the whole board, and the old content stays in version history.
+ */
+drawingRoutes.put('/:id/content', async (c) => {
+  const found = await board(c, 'editor')
+  if (!found || !found.user) return denied(c)
+  const body = await c.req.text()
+  const scene = JSON.parse(body) as Partial<Scene>
+  if (!Array.isArray(scene?.elements)) return c.json({ error: 'The content needs an "elements" list.' }, 400)
+
+  const base = c.req.query('baseRev')
+  if (base === undefined) {
+    const saved = await replaceContent(c.env.DB, found.drawing.id, found.user.id, (current) => ({
+      ...current,
+      elements: scene.elements!,
+      appState: scene.appState ?? current.appState,
+      files: scene.files ?? current.files,
+    }))
+    return saved ? c.json({ saved: true, ...saved }) : c.json({ error: 'The board is being edited right now. Try again.' }, 409)
   }
 
-  // Delete from R2 and D1
-  await c.env.STORAGE.delete(drawing.r2Key)
-  await db.delete(drawings).where(eq(drawings.id, id))
+  const saved = await saveContent(c.env.DB, found.drawing, { json: body, elements: scene.elements, baseRev: Number(base), userId: found.user.id })
+  if (saved) return c.json({ saved: true, ...saved })
+  const latest = await loadContent(c.env.DB, found.drawing.id)
+  if (!latest) return denied(c)
+  return json(latest.json, 409, { 'X-Board-Rev': String(latest.rev) })
+})
 
+// ─── Sharing (owner only) ───
+
+drawingRoutes.get('/:id/access', async (c) => {
+  const found = await board(c, 'owner')
+  if (!found) return denied(c)
+  const db = drizzle(c.env.DB)
+  const [[org], people] = await Promise.all([
+    db.select({ name: organization.name }).from(organization).limit(1),
+    db
+      .select({ id: users.id, name: users.name, email: users.email, role: drawingMembers.role })
+      .from(members)
+      .innerJoin(users, eq(users.id, members.userId))
+      .leftJoin(drawingMembers, and(eq(drawingMembers.userId, users.id), eq(drawingMembers.drawingId, found.drawing.id)))
+      .orderBy(asc(users.name)),
+  ])
+  return c.json({
+    orgName: org?.name ?? '',
+    orgRole: found.drawing.orgRole,
+    isPublic: !!found.drawing.isPublic,
+    people: people.filter((p) => p.id !== found.drawing.userId),
+  })
+})
+
+drawingRoutes.patch('/:id/access', async (c) => {
+  const found = await board(c, 'owner')
+  if (!found) return denied(c)
+  const body = await c.req.json<{ orgRole?: unknown; isPublic?: unknown }>()
+  if (body.orgRole !== undefined) {
+    if (body.orgRole !== null && !isShareRole(body.orgRole)) return c.json({ error: 'Unknown role.' }, 400)
+    await drizzle(c.env.DB).update(drawings).set({ orgRole: body.orgRole }).where(eq(drawings.id, found.drawing.id))
+  }
+  let shareId = found.drawing.isPublic ? found.drawing.shareId : null
+  if (typeof body.isPublic === 'boolean') shareId = await setPublic(c.env.DB, found.drawing, body.isPublic)
+  return c.json({ updated: true, shareId })
+})
+
+drawingRoutes.put('/:id/access/:userId', async (c) => {
+  const found = await board(c, 'owner')
+  if (!found) return denied(c)
+  const userId = c.req.param('userId')
+  const { role } = await c.req.json<{ role?: unknown }>()
+  const db = drizzle(c.env.DB)
+  if (role === null) {
+    await db.delete(drawingMembers).where(and(eq(drawingMembers.drawingId, found.drawing.id), eq(drawingMembers.userId, userId)))
+    return c.json({ updated: true })
+  }
+  if (!isShareRole(role)) return c.json({ error: 'Unknown role.' }, 400)
+  const [teammate] = await db.select({ id: members.userId }).from(members).where(eq(members.userId, userId)).limit(1)
+  if (!teammate || userId === found.drawing.userId) return c.json({ error: 'Pick a person from your team.' }, 400)
+  await db
+    .insert(drawingMembers)
+    .values({ drawingId: found.drawing.id, userId, role })
+    .onConflictDoUpdate({ target: [drawingMembers.drawingId, drawingMembers.userId], set: { role } })
+  return c.json({ updated: true })
+})
+
+// ─── Version history (editors) ───
+
+drawingRoutes.get('/:id/versions', async (c) => {
+  const found = await board(c, 'editor')
+  if (!found) return denied(c)
+  return c.json({ versions: await listVersions(c.env.DB, found.drawing.id) })
+})
+
+drawingRoutes.post('/:id/versions', async (c) => {
+  const found = await board(c, 'editor')
+  if (!found) return denied(c)
+  const { name } = await c.req.json<{ name?: string }>()
+  if (typeof name !== 'string' || !name.trim()) return c.json({ error: 'Enter a name.' }, 400)
+  const id = await snapshot(c.env.DB, found.drawing.id, name.trim().slice(0, 100))
+  return id ? c.json({ id }, 201) : denied(c)
+})
+
+drawingRoutes.get('/:id/versions/:versionId', async (c) => {
+  const found = await board(c, 'editor')
+  if (!found) return denied(c)
+  const scene = await loadVersion(c.env.DB, found.drawing.id, c.req.param('versionId'))
+  return scene ? json(JSON.stringify(scene)) : c.json({ error: 'This version does not exist any more.' }, 404)
+})
+
+drawingRoutes.post('/:id/versions/:versionId/restore', async (c) => {
+  const found = await board(c, 'editor')
+  if (!found || !found.user) return denied(c)
+  const saved = await restoreVersion(c.env.DB, found.drawing.id, c.req.param('versionId'), found.user.id)
+  return saved ? c.json({ restored: true, rev: saved.rev }) : c.json({ error: 'The version could not be restored. Try again.' }, 409)
+})
+
+// ─── Comments (commenters and up) ───
+
+async function commentBoard(c: Ctx) {
+  const found = await board(c, 'commenter')
+  return found?.user ? { ...found, user: found.user as User } : null
+}
+
+const bumpComments = (c: Ctx, drawingId: string) =>
+  drizzle(c.env.DB).update(drawings).set({ commentsRev: sql`${drawings.commentsRev} + 1` }).where(eq(drawings.id, drawingId))
+
+drawingRoutes.get('/:id/comments', async (c) => {
+  const found = await commentBoard(c)
+  if (!found) return denied(c)
+  const rows = await drizzle(c.env.DB)
+    .select({
+      id: comments.id,
+      parentId: comments.parentId,
+      authorId: comments.authorId,
+      authorName: users.name,
+      body: comments.body,
+      x: comments.x,
+      y: comments.y,
+      elementId: comments.elementId,
+      dx: comments.dx,
+      dy: comments.dy,
+      resolvedAt: comments.resolvedAt,
+      createdAt: comments.createdAt,
+    })
+    .from(comments)
+    .innerJoin(users, eq(users.id, comments.authorId))
+    .where(eq(comments.drawingId, found.drawing.id))
+    .orderBy(asc(comments.createdAt))
+  return c.json({ comments: rows })
+})
+
+const finite = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) ? n : null)
+
+drawingRoutes.post('/:id/comments', async (c) => {
+  const found = await commentBoard(c)
+  if (!found) return denied(c)
+  const input = await c.req.json<{ body?: string; parentId?: string; x?: number; y?: number; elementId?: string; dx?: number; dy?: number }>()
+  const text = typeof input.body === 'string' ? input.body.trim().slice(0, 5000) : ''
+  if (!text) return c.json({ error: 'Write a comment first.' }, 400)
+  const db = drizzle(c.env.DB)
+
+  if (input.parentId) {
+    const [parent] = await db
+      .select({ parentId: comments.parentId })
+      .from(comments)
+      .where(and(eq(comments.id, input.parentId), eq(comments.drawingId, found.drawing.id)))
+      .limit(1)
+    if (!parent || parent.parentId) return c.json({ error: 'This comment was deleted.' }, 404)
+  } else if (finite(input.x) === null || finite(input.y) === null) {
+    return c.json({ error: 'A comment needs a place on the board.' }, 400)
+  }
+
+  const id = nanoid(12)
+  await db.insert(comments).values({
+    id,
+    drawingId: found.drawing.id,
+    authorId: found.user.id,
+    body: text,
+    createdAt: new Date().toISOString(),
+    ...(input.parentId
+      ? { parentId: input.parentId }
+      : { x: input.x, y: input.y, elementId: typeof input.elementId === 'string' ? input.elementId : null, dx: finite(input.dx), dy: finite(input.dy) }),
+  })
+  await bumpComments(c, found.drawing.id)
+  return c.json({ id }, 201)
+})
+
+drawingRoutes.patch('/:id/comments/:commentId', async (c) => {
+  const found = await commentBoard(c)
+  if (!found) return denied(c)
+  const { resolved } = await c.req.json<{ resolved?: boolean }>()
+  await drizzle(c.env.DB)
+    .update(comments)
+    .set({ resolvedAt: resolved ? new Date().toISOString() : null })
+    .where(and(eq(comments.id, c.req.param('commentId')), eq(comments.drawingId, found.drawing.id)))
+  await bumpComments(c, found.drawing.id)
+  return c.json({ updated: true })
+})
+
+/** The author can delete their own comment, and the board owner can delete any. Replies go with it. */
+drawingRoutes.delete('/:id/comments/:commentId', async (c) => {
+  const found = await commentBoard(c)
+  if (!found) return denied(c)
+  const db = drizzle(c.env.DB)
+  const here = and(eq(comments.id, c.req.param('commentId')), eq(comments.drawingId, found.drawing.id))
+  const [comment] = await db.select({ authorId: comments.authorId }).from(comments).where(here).limit(1)
+  if (!comment) return c.json({ error: 'This comment was already deleted.' }, 404)
+  if (comment.authorId !== found.user.id && found.role !== 'owner') return c.json({ error: 'You can only delete your own comments.' }, 403)
+  await db.delete(comments).where(here)
+  await bumpComments(c, found.drawing.id)
   return c.json({ deleted: true })
 })
 

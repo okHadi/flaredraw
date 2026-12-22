@@ -8,42 +8,26 @@ import { apiTokenRoutes } from './modules/api-tokens/routes'
 import { diagramRoutes } from './modules/api/routes'
 import { mcpRoutes } from './modules/mcp/routes'
 import { oauthRoutes, wellKnownRoutes } from './modules/mcp/oauth-routes'
+import { joinRoutes } from './modules/org/join-routes'
+import { orgRoutes } from './modules/org/routes'
+import type { AuthedEnv, Bindings } from './types'
 import { d1Storage } from './storage'
 
-type Bindings = {
-  DB: D1Database
-  STORAGE: R2Bucket
-  AI: Ai
-  BROWSER: Fetcher
-  BETTER_AUTH_SECRET: string
-  BETTER_AUTH_URL: string
-  GOOGLE_CLIENT_ID: string
-  GOOGLE_CLIENT_SECRET: string
-  SIGNUP_ENABLED?: string
-}
-
-type Variables = {
-  user: { id: string; name: string; email: string } | null
-  authMethod: 'session' | 'api-token'
-}
-
-const app = new Hono<{ Bindings: Bindings; Variables: Variables }>()
+const app = new Hono<AuthedEnv>()
 
 // .well-known OAuth discovery (must be at root, before CORS)
 wellKnownRoutes(app as any)
 
-// CORS
+// CORS: other sites may call the API with a token, never with the visitor's cookies
 app.use('/api/*', cors({
   origin: (origin) => origin || '',
   allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowHeaders: ['Content-Type', 'Authorization'],
-  credentials: true,
 }))
 app.use('/oauth/*', cors({
   origin: (origin) => origin || '',
   allowMethods: ['GET', 'POST', 'OPTIONS'],
   allowHeaders: ['Content-Type'],
-  credentials: true,
 }))
 
 // Health check
@@ -55,22 +39,15 @@ app.all('/api/auth/*', async (c) => {
   return auth.handler(c.req.raw)
 })
 
-// Protected routes: dual auth (session + Bearer token)
-app.use('/api/drawings/*', authMiddleware())
-app.use('/api/drawings', authMiddleware())
+// Boards: a public link works without signing in, so reads of one board allow a missing user.
+// The routes check access per board (modules/drawings/access.ts).
+app.use('/api/drawings/*', async (c, next) => authMiddleware({ optional: c.req.method === 'GET' })(c, next))
+app.use('/api/shares/*', async (c, next) => authMiddleware({ optional: c.req.method === 'GET' })(c, next))
 
-// Share routes: GET is public, POST/PUT/DELETE need auth
-app.use('/api/shares', async (c, next) => {
-  if (c.req.method === 'GET') return next()
-  return authMiddleware()(c, next)
-})
-app.use('/api/shares/*', async (c, next) => {
-  if (c.req.method === 'GET') return next()
-  return authMiddleware()(c, next)
-})
+// Team: joining is public, managing the team needs a signed-in person (no API tokens)
+app.use('/api/org/*', sessionOnlyMiddleware())
 
 // API token management: session-only (can't manage tokens via tokens)
-app.use('/api/api-tokens', sessionOnlyMiddleware())
 app.use('/api/api-tokens/*', sessionOnlyMiddleware())
 
 // Diagram API: dual auth
@@ -80,8 +57,10 @@ app.use('/api/v1/*', authMiddleware())
 app.use('/api/mcp/message', authMiddleware())
 
 // Mount routes
-app.route('/api/drawings', drawingRoutes)
-app.route('/api/shares', shareRoutes)
+app.route('/api/drawings', drawingRoutes as unknown as Hono<AuthedEnv>)
+app.route('/api/shares', shareRoutes as unknown as Hono<AuthedEnv>)
+app.route('/api/join', joinRoutes)
+app.route('/api/org', orgRoutes)
 app.route('/api/api-tokens', apiTokenRoutes)
 app.route('/api/v1', diagramRoutes)
 app.route('/api/mcp', mcpRoutes)
@@ -89,7 +68,10 @@ app.route('/oauth', oauthRoutes)
 
 // Drawings are stored in D1 (see ./storage) so the app needs no R2 bucket.
 export default {
-  fetch(request: Request, env: Bindings, ctx: ExecutionContext) {
-    return app.fetch(request, { ...env, STORAGE: d1Storage(env.DB) as unknown as R2Bucket }, ctx)
+  async fetch(request: Request, env: Bindings, ctx: ExecutionContext) {
+    const response = await app.fetch(request, { ...env, STORAGE: d1Storage(env.DB) as unknown as R2Bucket }, ctx)
+    // `wrangler dev` fails later requests when a refused request (401, 404) leaves its body unread.
+    if (request.body && !request.bodyUsed) await request.arrayBuffer()
+    return response
   },
 }
