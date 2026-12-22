@@ -133,6 +133,45 @@ test('each role can do its own part and no more', async () => {
   assert.deepEqual(await can(visitor), { ...none, view: true }, 'public')
 })
 
+test('a board is shared by email, also with somebody who still has to join', async () => {
+  const { id } = (await owner.call('POST', '/api/drawings', {})).body
+  const other = (await owner.call('POST', '/api/drawings', {})).body.id
+  const share = (who: ApiClient, body: object, board = id) => who.call('POST', `/api/drawings/${board}/access`, body)
+  const access = async () => (await owner.call('GET', `/api/drawings/${id}/access`)).body
+
+  // A teammate gets it at once
+  assert.deepEqual((await share(owner, { email: ' ANA@acme.test ', role: 'commenter' })).body, { added: true })
+  assert.equal((await ana.call('GET', `/api/drawings/${id}`)).body.role, 'commenter')
+  assert.equal((await share(ana, { email: 'ben@acme.test', role: 'editor' })).status, 404, 'only the owner shares')
+
+  // Refused: bad input, an outside email, and new people when you are not an admin
+  assert.equal((await share(owner, { email: 'nope', role: 'editor' })).status, 400)
+  assert.equal((await share(owner, { email: 'cleo@acme.test', role: 'owner' })).status, 400)
+  assert.match((await share(owner, { email: 'cleo@other.test', role: 'editor' })).body.error, /Anyone with the link/)
+  const anaBoard = (await ana.call('POST', '/api/drawings', {})).body.id
+  assert.equal((await share(ana, { email: 'cleo@acme.test', role: 'editor' }, anaBoard)).status, 403)
+  await ana.call('DELETE', `/api/drawings/${anaBoard}`)
+
+  // A new person gets a link, and the first link keeps working when more is shared
+  const { link } = (await share(owner, { email: 'cleo@acme.test', role: 'viewer' })).body
+  assert.equal((await share(owner, { email: 'cleo@acme.test', role: 'editor' })).body.link, null)
+  assert.equal((await share(owner, { email: 'cleo@acme.test', role: 'viewer' }, other)).body.link, null)
+  assert.deepEqual((await access()).invited.map((i: any) => [i.email, i.role]), [['cleo@acme.test', 'editor']])
+  await share(owner, { email: 'cleo@acme.test', role: null }, other)
+  const fresh = (await share(owner, { email: 'cleo@acme.test', role: 'editor', newLink: true })).body.link
+  const cleo = new Client()
+  const accept = (url: string) => cleo.call('POST', `/api/join/invites/${url.split('/invite/')[1]}`, { name: 'Cleo', password: PASSWORD })
+  assert.equal((await accept(link)).status, 404)
+  assert.equal((await accept(fresh)).body.boardId, id)
+  await new Promise((r) => setTimeout(r, 10_500)) // sign-in allows 3 tries per 10 seconds
+  await cleo.signIn('cleo@acme.test')
+  assert.equal((await cleo.call('GET', `/api/drawings/${id}`)).body.role, 'editor')
+  assert.equal((await cleo.call('GET', `/api/drawings/${other}`)).status, 404)
+  assert.deepEqual((await access()).invited, [])
+  await owner.call('DELETE', `/api/org/members/${(await access()).people.find((p: any) => p.name === 'Cleo').id}`)
+  for (const board of [id, other]) await owner.call('DELETE', `/api/drawings/${board}`)
+})
+
 test('the public link shows no deleted content and stops when it is turned off', async () => {
   const { shareId } = (await owner.call('PATCH', `/api/drawings/${boardId}/access`, { isPublic: true })).body
   const { rev } = (await owner.call('GET', `/api/drawings/${boardId}/state`)).body

@@ -35,8 +35,8 @@ export function InvitePage() {
       submitLabel="Join"
       busyLabel="Joining..."
       onSubmit={async (v) => {
-        const { email } = await api.join.acceptInvite(token, { name: v.name, password: v.password })
-        await signInAndGo(email, v.password)
+        const { email, boardId } = await api.join.acceptInvite(token, { name: v.name, password: v.password })
+        await signInAndGo(email, v.password, boardId ? `/draw/${boardId}` : '/')
       }}
     />
   )

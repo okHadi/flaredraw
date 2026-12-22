@@ -158,6 +158,13 @@ export const drawingMembers = sqliteTable('drawing_members', {
   role: text('role').$type<ShareRole>().notNull(),
 }, (t) => [primaryKey({ columns: [t.drawingId, t.userId] })])
 
+/** Boards that a person gets when they accept their invite */
+export const inviteBoards = sqliteTable('invite_boards', {
+  inviteId: text('invite_id').notNull().references(() => invites.id, { onDelete: 'cascade' }),
+  drawingId: text('drawing_id').notNull().references(() => drawings.id, { onDelete: 'cascade' }),
+  role: text('role').$type<ShareRole>().notNull(),
+}, (t) => [primaryKey({ columns: [t.inviteId, t.drawingId] })])
+
 export const drawingVersions = sqliteTable('drawing_versions', {
   id: text('id').primaryKey(),
   drawingId: text('drawing_id').notNull().references(() => drawings.id, { onDelete: 'cascade' }),

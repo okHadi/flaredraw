@@ -96,6 +96,9 @@ export const api = {
     get: (id: string) => fetchAPI<BoardAccess>(`/drawings/${id}/access`),
     update: (id: string, change: { orgRole?: ShareRole | null; isPublic?: boolean }) =>
       fetchAPI<{ shareId: string | null }>(`/drawings/${id}/access`, 'PATCH', change),
+    /** With an email, so it also works for somebody who still has to join the team */
+    share: (id: string, email: string, role: ShareRole | null, newLink = false) =>
+      fetchAPI<{ waiting?: false } | { waiting: true; email: string; link: string | null }>(`/drawings/${id}/access`, 'POST', { email, role, newLink }),
     setPerson: (id: string, userId: string, role: ShareRole | null) => fetchAPI(`/drawings/${id}/access/${userId}`, 'PUT', { role }),
     uploadPng: (shareId: string, blob: Blob) =>
       request(`/shares/${shareId}/png`, { method: 'PUT', body: blob, headers: { 'Content-Type': 'image/png' } }),
@@ -120,7 +123,7 @@ export const api = {
     status: () => fetchAPI<{ needsSetup: boolean; signedIn: boolean }>('/join/status'),
     setup: (input: { orgName: string; name: string; email: string; password: string }) => fetchAPI<{ email: string }>('/join/setup', 'POST', input),
     getInvite: (token: string) => fetchAPI<{ email: string; inviterName: string; orgName: string }>(`/join/invites/${token}`),
-    acceptInvite: (token: string, input: { name: string; password: string }) => fetchAPI<{ email: string }>(`/join/invites/${token}`, 'POST', input),
+    acceptInvite: (token: string, input: { name: string; password: string }) => fetchAPI<{ email: string; boardId: string | null }>(`/join/invites/${token}`, 'POST', input),
   },
   connections: {
     list: () => fetchAPI<{ connections: Connection[] }>('/connections'),
@@ -164,6 +167,9 @@ export type BoardInfo = {
 export type BoardState = { rev: number; commentsRev: number; role: BoardRole; title: string | null; size: number }
 
 export type BoardAccess = {
+  canInvite: boolean
+  /** People who get this board when they accept their invite */
+  invited: { email: string; role: ShareRole; expiresAt: string }[]
   orgName: string
   orgRole: ShareRole | null
   isPublic: boolean

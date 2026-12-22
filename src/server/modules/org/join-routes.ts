@@ -1,7 +1,7 @@
 import { Hono, type Context } from 'hono'
 import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/d1'
-import { invites, organization, users, type OrgRole } from '../../db/schema'
+import { inviteBoards, invites, organization, users, type OrgRole } from '../../db/schema'
 import { findSessionUser, hashToken } from '../../middleware/auth'
 import type { Bindings } from '../../types'
 import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, hashPassword } from '../auth/password'
@@ -100,19 +100,27 @@ joinRoutes.post('/invites/:token', async (c) => {
   const account = readAccount(await c.req.json<Partial<AccountInput>>())
   if ('error' in account) return c.json(account, 400)
 
+  const boards = await drizzle(c.env.DB).select({ id: inviteBoards.drawingId }).from(inviteBoards).where(eq(inviteBoards.inviteId, invite.id))
   // A person who was removed earlier still has a user row, so they get that one back.
   const [existing] = await drizzle(c.env.DB).select({ id: users.id }).from(users).where(eq(users.email, invite.email)).limit(1)
   try {
     // members.user_id and user.email are unique, so a second click on the same link fails as a whole.
     await c.env.DB.batch([
       ...(await accountStatements(c, { ...account, email: invite.email, role: invite.role, existingUserId: existing?.id })),
+      c.env.DB
+        .prepare(
+          'INSERT INTO drawing_members (drawing_id, user_id, role) SELECT b.drawing_id, u.id, b.role FROM invite_boards b, user u WHERE b.invite_id = ? AND u.email = ? ' +
+            'ON CONFLICT(drawing_id, user_id) DO UPDATE SET role = excluded.role',
+        )
+        .bind(invite.id, invite.email),
       c.env.DB.prepare('DELETE FROM invites WHERE id = ?').bind(invite.id),
     ])
   } catch (err) {
     console.error(JSON.stringify({ event: 'invite_accept_failed', error: String(err) }))
     return c.json(INVITE_GONE, 409)
   }
-  return c.json({ email: invite.email }, 201)
+  // Invited for one board: open that board first
+  return c.json({ email: invite.email, boardId: boards.length === 1 ? boards[0].id : null }, 201)
 })
 
 export { joinRoutes }

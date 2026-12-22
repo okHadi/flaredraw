@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
 import { Globe, Users, X } from 'lucide-react'
+import { InviteLink } from '@/client/components/InviteLink'
 import { api, type BoardAccess, type ShareRole } from '@/client/lib/api-client'
-import { errorMessage, errorText, heading, iconButton, muted, primaryButton, secondaryButton, select } from '@/client/lib/ui'
+import { errorMessage, errorText, heading, iconButton, input, muted, primaryButton, secondaryButton, select, textButton } from '@/client/lib/ui'
 
 function RoleOptions() {
   return (
@@ -24,7 +24,10 @@ export function ShareDialog({ drawingId, title, onClose, onPublic }: {
   const dialog = useRef<HTMLDialogElement>(null)
   const [access, setAccess] = useState<BoardAccess | null>(null)
   const [error, setError] = useState('')
-  const [person, setPerson] = useState('')
+  const [email, setEmail] = useState('')
+  const [busy, setBusy] = useState(false)
+  /** Somebody who still has to join. link = null: the link they have still works. */
+  const [result, setResult] = useState<{ email: string; link: string | null } | null>(null)
   const [role, setRole] = useState<ShareRole>('editor')
   const [copied, setCopied] = useState(false)
 
@@ -42,6 +45,17 @@ export function ShareDialog({ drawingId, title, onClose, onPublic }: {
     }
     // Show what the server has now, also when the change failed
     await api.access.get(drawingId).then(setAccess, () => {})
+  }
+
+  async function share(to: string, as: ShareRole, newLink = false) {
+    setBusy(true)
+    setResult(null)
+    await change(async () => {
+      const shared = await api.access.share(drawingId, to, as, newLink)
+      if (shared.waiting) setResult({ email: shared.email, link: shared.link })
+      if (!newLink) setEmail('')
+    })
+    setBusy(false)
   }
 
   async function copyLink() {
@@ -76,29 +90,39 @@ export function ShareDialog({ drawingId, title, onClose, onPublic }: {
           <>
             <section className="space-y-3">
               <h3 className={`text-sm ${heading}`}>People</h3>
-              {access.people.length === 0 ? (
-                <p className={`text-sm ${muted}`}>
-                  You are the only person in {access.orgName}. <Link to="/team" className="underline">Invite your team</Link>
+              <form
+                className="flex flex-wrap gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  void share(email, role)
+                }}
+              >
+                <div className="min-w-48 flex-1">
+                  <input
+                    className={input}
+                    type="email"
+                    required
+                    list="share-teammates"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="Add a person by email"
+                    aria-label="Email of the person to add"
+                  />
+                  <datalist id="share-teammates">
+                    {others.map((p) => <option key={p.id} value={p.email}>{p.name}</option>)}
+                  </datalist>
+                </div>
+                <select className={select} value={role} onChange={(e) => setRole(e.target.value as ShareRole)} aria-label="Access for this person">
+                  <RoleOptions />
+                </select>
+                <button className={primaryButton} disabled={busy}>Add</button>
+              </form>
+              {access.canInvite && !result && <p className={`text-xs ${muted}`}>Somebody who is not in {access.orgName} yet gets an invite link that you send them.</p>}
+              {result?.link && <InviteLink link={result.link}>Send this link to {result.email}. They create an account with it and this board opens.</InviteLink>}
+              {result && !result.link && (
+                <p role="status" className={`text-sm ${muted}`}>
+                  {result.email} already has an invite link that works, and gets this board when they join. If they lost it, press "New link".
                 </p>
-              ) : (
-                others.length > 0 && (
-                  <form
-                    className="flex gap-2"
-                    onSubmit={(e) => {
-                      e.preventDefault()
-                      void change(() => api.access.setPerson(drawingId, person, role)).then(() => setPerson(''))
-                    }}
-                  >
-                    <select className={`min-w-0 flex-1 ${select}`} value={person} onChange={(e) => setPerson(e.target.value)} aria-label="Teammate">
-                      <option value="">Pick a teammate</option>
-                      {others.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.email})</option>)}
-                    </select>
-                    <select className={select} value={role} onChange={(e) => setRole(e.target.value as ShareRole)} aria-label="Access for this teammate">
-                      <RoleOptions />
-                    </select>
-                    <button className={primaryButton} disabled={!person}>Add</button>
-                  </form>
-                )
               )}
               <ul className="space-y-2">
                 {added.map((p) => (
@@ -112,6 +136,26 @@ export function ShareDialog({ drawingId, title, onClose, onPublic }: {
                       value={p.role!}
                       aria-label={`Access for ${p.name}`}
                       onChange={(e) => void change(() => api.access.setPerson(drawingId, p.id, e.target.value === 'remove' ? null : (e.target.value as ShareRole)))}
+                    >
+                      <RoleOptions />
+                      <option value="remove">Remove access</option>
+                    </select>
+                  </li>
+                ))}
+                {access.invited.map((p) => (
+                  <li key={p.email} className="flex items-center justify-between gap-3">
+                    <div className="min-w-0 text-sm">
+                      <p className="truncate text-zinc-900 dark:text-zinc-100">{p.email}</p>
+                      <p className={`text-xs ${muted}`}>
+                        {Date.parse(p.expiresAt) < Date.now() ? 'The invite link expired' : 'Has not joined yet'}
+                        {access.canInvite && <button className={`ml-2 ${textButton}`} onClick={() => void share(p.email, p.role, true)}>New link</button>}
+                      </p>
+                    </div>
+                    <select
+                      className={select}
+                      value={p.role}
+                      aria-label={`Access for ${p.email}`}
+                      onChange={(e) => (setResult(null), void change(() => api.access.share(drawingId, p.email, e.target.value === 'remove' ? null : (e.target.value as ShareRole))))}
                     >
                       <RoleOptions />
                       <option value="remove">Remove access</option>

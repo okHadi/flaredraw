@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowLeft } from 'lucide-react'
+import { InviteLink } from '@/client/components/InviteLink'
 import { api, type Org } from '@/client/lib/api-client'
 import { errorMessage, errorText, formatDate, heading, iconButton, input, muted, primaryButton, secondaryButton, select, textButton } from '@/client/lib/ui'
 
@@ -13,7 +14,6 @@ export function TeamPage() {
   const [email, setEmail] = useState('')
   const [role, setRole] = useState<'admin' | 'member'>('member')
   const [invite, setInvite] = useState<{ link: string; email: string } | null>(null)
-  const [copied, setCopied] = useState(false)
   const [name, setName] = useState<string | null>(null)
 
   const load = useCallback(() => api.org.get().then(setOrg, (err) => setError(errorMessage(err))), [])
@@ -32,7 +32,6 @@ export function TeamPage() {
   const createInvite = (toEmail: string, toRole: 'admin' | 'member') =>
     run(async () => {
       setInvite(await api.org.invite(toEmail, toRole))
-      setCopied(false)
       setEmail('')
     })
 
@@ -74,17 +73,7 @@ export function TeamPage() {
               )}
               <button className={primaryButton}>Create invite link</button>
             </form>
-            {invite && (
-              <div className="space-y-2 rounded-lg border border-green-300 bg-green-50 p-4 text-sm text-green-900 dark:border-green-900 dark:bg-green-950 dark:text-green-100">
-                <p>Send this link to {invite.email}. Copy it now, because it is shown only once.</p>
-                <div className="flex gap-2">
-                  <input className={`${input} font-mono text-xs`} readOnly value={invite.link} aria-label="Invite link" onFocus={(e) => e.target.select()} />
-                  <button className={primaryButton} onClick={() => void navigator.clipboard.writeText(invite.link).then(() => setCopied(true))}>
-                    {copied ? 'Copied' : 'Copy'}
-                  </button>
-                </div>
-              </div>
-            )}
+            {invite && <InviteLink link={invite.link}>Send this link to {invite.email}.</InviteLink>}
           </section>
         )}
 

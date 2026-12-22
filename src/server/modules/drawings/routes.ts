@@ -2,8 +2,10 @@ import { Hono, type Context } from 'hono'
 import { and, asc, eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/d1'
 import { nanoid } from 'nanoid'
-import { comments, drawingMembers, drawings, members, organization, users } from '../../db/schema'
+import { comments, drawingMembers, drawings, inviteBoards, invites, members, organization, users, type ShareRole } from '../../db/schema'
 import type { MaybeAuthedEnv, User } from '../../types'
+import { emailError, normalizeEmail } from '../org/email'
+import { createInvite, findInviteByEmail, isAdmin } from '../org/invites'
 import { atLeast, getBoard, isShareRole, type BoardRole } from './access'
 import { keepCurrent, listVersions, loadVersion } from './history'
 import { isDataUrl, loadImage, putImage } from './images'
@@ -163,11 +165,22 @@ drawingRoutes.put('/:id/files/:fileId', async (c) => {
 
 // ─── Sharing (owner only) ───
 
+async function setBoardMember(d1: D1Database, drawingId: string, userId: string, role: ShareRole | null) {
+  const db = drizzle(d1)
+  if (role === null) await db.delete(drawingMembers).where(and(eq(drawingMembers.drawingId, drawingId), eq(drawingMembers.userId, userId)))
+  else {
+    await db
+      .insert(drawingMembers)
+      .values({ drawingId, userId, role })
+      .onConflictDoUpdate({ target: [drawingMembers.drawingId, drawingMembers.userId], set: { role } })
+  }
+}
+
 drawingRoutes.get('/:id/access', async (c) => {
   const found = await board(c, 'owner')
   if (!found) return denied(c)
   const db = drizzle(c.env.DB)
-  const [[org], people] = await Promise.all([
+  const [[org], people, invited] = await Promise.all([
     db.select({ name: organization.name }).from(organization).limit(1),
     db
       .select({ id: users.id, name: users.name, email: users.email, role: drawingMembers.role })
@@ -175,13 +188,67 @@ drawingRoutes.get('/:id/access', async (c) => {
       .innerJoin(users, eq(users.id, members.userId))
       .leftJoin(drawingMembers, and(eq(drawingMembers.userId, users.id), eq(drawingMembers.drawingId, found.drawing.id)))
       .orderBy(asc(users.name)),
+    db
+      .select({ email: invites.email, role: inviteBoards.role, expiresAt: invites.expiresAt })
+      .from(inviteBoards)
+      .innerJoin(invites, eq(invites.id, inviteBoards.inviteId))
+      .where(eq(inviteBoards.drawingId, found.drawing.id))
+      .orderBy(asc(invites.email)),
   ])
   return c.json({
+    canInvite: isAdmin(found.user!.orgRole),
+    invited,
     orgName: org?.name ?? '',
     orgRole: found.drawing.orgRole,
     isPublic: !!found.drawing.isPublic,
     people: people.filter((p) => p.id !== found.drawing.userId),
   })
+})
+
+/**
+ * Share with an email address. A teammate gets access right away. Somebody new gets it when they
+ * join, and the answer has the invite link when a new one was made. role null = remove.
+ */
+drawingRoutes.post('/:id/access', async (c) => {
+  const found = await board(c, 'owner')
+  if (!found?.user) return denied(c)
+  const { drawing, user } = found
+  const body = await c.req.json<{ email?: unknown; role?: unknown; newLink?: unknown }>()
+  const { role } = body
+  if (role !== null && !isShareRole(role)) return c.json({ error: 'Unknown role.' }, 400)
+  const email = normalizeEmail(body.email)
+  const badEmail = emailError(email, undefined)
+  if (badEmail) return c.json({ error: badEmail }, 400)
+  const db = drizzle(c.env.DB)
+
+  const [teammate] = await db.select({ id: users.id }).from(members).innerJoin(users, eq(users.id, members.userId)).where(eq(users.email, email)).limit(1)
+  if (teammate) {
+    if (teammate.id === drawing.userId) return c.json({ error: 'This board is already yours.' }, 400)
+    await setBoardMember(c.env.DB, drawing.id, teammate.id, role)
+    return c.json({ added: true })
+  }
+
+  const invite = await findInviteByEmail(c.env.DB, email)
+  const here = invite && and(eq(inviteBoards.inviteId, invite.id), eq(inviteBoards.drawingId, drawing.id))
+  if (role === null) {
+    if (here) await db.delete(inviteBoards).where(here)
+    return c.json({ removed: true })
+  }
+  const isWaiting = !!here && (await db.select({ role: inviteBoards.role }).from(inviteBoards).where(here)).length > 0
+  const needsLink = !invite?.isValid || body.newLink === true
+  // Same rule as the team page: only an admin who is signed in (no API token) brings in new people.
+  if ((needsLink || !isWaiting) && !(isAdmin(user.orgRole) && c.get('authMethod') === 'session')) {
+    return c.json({ error: 'This person is not in the team yet. Only an admin can invite new people.' }, 403)
+  }
+  const notAllowed = emailError(email, c.env.ALLOWED_EMAIL_DOMAINS)
+  if (notAllowed) return c.json({ error: `${notAllowed} To show this board to other people, use "Anyone with the link".` }, 400)
+
+  const created = needsLink ? await createInvite(c.env.DB, { email, invitedBy: user.id, origin: new URL(c.req.url).origin }) : null
+  await db
+    .insert(inviteBoards)
+    .values({ inviteId: created?.id ?? invite!.id, drawingId: drawing.id, role })
+    .onConflictDoUpdate({ target: [inviteBoards.inviteId, inviteBoards.drawingId], set: { role } })
+  return c.json({ waiting: true, email, link: created?.link ?? null }, 201)
 })
 
 drawingRoutes.patch('/:id/access', async (c) => {
@@ -202,18 +269,10 @@ drawingRoutes.put('/:id/access/:userId', async (c) => {
   if (!found) return denied(c)
   const userId = c.req.param('userId')
   const { role } = await c.req.json<{ role?: unknown }>()
-  const db = drizzle(c.env.DB)
-  if (role === null) {
-    await db.delete(drawingMembers).where(and(eq(drawingMembers.drawingId, found.drawing.id), eq(drawingMembers.userId, userId)))
-    return c.json({ updated: true })
-  }
-  if (!isShareRole(role)) return c.json({ error: 'Unknown role.' }, 400)
-  const [teammate] = await db.select({ id: members.userId }).from(members).where(eq(members.userId, userId)).limit(1)
-  if (!teammate || userId === found.drawing.userId) return c.json({ error: 'Pick a person from your team.' }, 400)
-  await db
-    .insert(drawingMembers)
-    .values({ drawingId: found.drawing.id, userId, role })
-    .onConflictDoUpdate({ target: [drawingMembers.drawingId, drawingMembers.userId], set: { role } })
+  if (role !== null && !isShareRole(role)) return c.json({ error: 'Unknown role.' }, 400)
+  const [teammate] = await drizzle(c.env.DB).select({ id: members.userId }).from(members).where(eq(members.userId, userId)).limit(1)
+  if ((!teammate && role !== null) || userId === found.drawing.userId) return c.json({ error: 'Pick a person from your team.' }, 400)
+  await setBoardMember(c.env.DB, found.drawing.id, userId, role)
   return c.json({ updated: true })
 })
 

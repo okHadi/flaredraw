@@ -2,20 +2,11 @@ import { Hono } from 'hono'
 import { asc, eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/d1'
 import { invites, members, organization, users } from '../../db/schema'
-import { hashToken } from '../../middleware/auth'
 import type { AuthedEnv } from '../../types'
 import { emailError, normalizeEmail } from './email'
-
-const INVITE_DAYS = 7
+import { createInvite, isAdmin } from './invites'
 
 const orgRoutes = new Hono<AuthedEnv>()
-
-const isAdmin = (role: string) => role === 'owner' || role === 'admin'
-
-function randomToken() {
-  const bytes = crypto.getRandomValues(new Uint8Array(32))
-  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '')
-}
 
 orgRoutes.get('/', async (c) => {
   const user = c.get('user')
@@ -66,17 +57,8 @@ orgRoutes.post('/invites', async (c) => {
     .limit(1)
   if (already) return c.json({ error: 'This person is already in the team.' }, 409)
 
-  const token = randomToken()
-  const now = Date.now()
-  const values = {
-    role: role as 'admin' | 'member',
-    tokenHash: await hashToken(token),
-    invitedBy: user.id,
-    expiresAt: new Date(now + INVITE_DAYS * 86_400_000).toISOString(),
-    createdAt: new Date(now).toISOString(),
-  }
-  await db.insert(invites).values({ id: crypto.randomUUID(), email, ...values }).onConflictDoUpdate({ target: invites.email, set: values })
-  return c.json({ link: `${new URL(c.req.url).origin}/invite/${token}`, email, expiresAt: values.expiresAt }, 201)
+  const { link, expiresAt } = await createInvite(c.env.DB, { email, role, invitedBy: user.id, origin: new URL(c.req.url).origin })
+  return c.json({ link, email, expiresAt }, 201)
 })
 
 orgRoutes.delete('/invites/:id', async (c) => {
