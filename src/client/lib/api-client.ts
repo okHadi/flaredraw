@@ -57,10 +57,11 @@ export const api = {
       request(`/shares/${shareId}/png`, { method: 'PUT', body: blob, headers: { 'Content-Type': 'image/png' } }),
   },
   versions: {
-    list: (id: string) => fetchAPI<{ versions: BoardVersion[] }>(`/drawings/${id}/versions`),
-    get: (id: string, versionId: string) => fetchAPI<DrawingContent>(`/drawings/${id}/versions/${versionId}`),
+    list: (id: string, before?: number) =>
+      fetchAPI<{ versions: BoardVersion[]; hasMore: boolean }>(`/drawings/${id}/versions${before === undefined ? '' : `?before=${before}`}`),
+    get: (id: string, rev: number) => fetchAPI<DrawingContent>(`/drawings/${id}/versions/${rev}`),
     save: (id: string, name: string) => fetchAPI(`/drawings/${id}/versions`, 'POST', { name }),
-    restore: (id: string, versionId: string) => fetchAPI(`/drawings/${id}/versions/${versionId}/restore`, 'POST'),
+    restore: (id: string, rev: number) => fetchAPI(`/drawings/${id}/versions/${rev}/restore`, 'POST'),
   },
   comments: {
     list: (id: string) => fetchAPI<{ comments: BoardComment[] }>(`/drawings/${id}/comments`),
@@ -126,7 +127,7 @@ export type BoardAccess = {
 }
 
 export type BoardVersion = {
-  id: string
+  rev: number
   name: string | null
   authorName: string | null
   elementCount: number | null

@@ -5,20 +5,18 @@ import { nanoid } from 'nanoid'
 import { comments, drawingMembers, drawings, members, organization, users } from '../../db/schema'
 import type { MaybeAuthedEnv, User } from '../../types'
 import { atLeast, getBoard, isShareRole, type BoardRole } from './access'
+import { keepCurrent, listVersions, loadVersion } from './history'
 import { visibleScene, type Scene } from './scene'
 import {
   BoardTooLargeError,
   createBoard,
   deleteBoard,
   listBoards,
-  listVersions,
   loadContent,
-  loadVersion,
   replaceContent,
   restoreVersion,
   saveContent,
   setPublic,
-  snapshot,
 } from './store'
 
 type Ctx = Context<MaybeAuthedEnv>
@@ -139,7 +137,7 @@ drawingRoutes.put('/:id/content', async (c) => {
     return saved ? c.json({ saved: true, ...saved }) : c.json({ error: 'The board is being edited right now. Try again.' }, 409)
   }
 
-  const saved = await saveContent(c.env.DB, found.drawing, { json: body, elements: scene.elements, baseRev: Number(base), userId: found.user.id })
+  const saved = await saveContent(c.env.DB, found.drawing, { json: body, scene: scene as Scene, baseRev: Number(base), userId: found.user.id })
   if (saved) return c.json({ saved: true, ...saved })
   const latest = await loadContent(c.env.DB, found.drawing.id)
   if (!latest) return denied(c)
@@ -207,7 +205,7 @@ drawingRoutes.put('/:id/access/:userId', async (c) => {
 drawingRoutes.get('/:id/versions', async (c) => {
   const found = await board(c, 'editor')
   if (!found) return denied(c)
-  return c.json({ versions: await listVersions(c.env.DB, found.drawing.id) })
+  return c.json(await listVersions(c.env.DB, found.drawing, c.req.query('before') ? Number(c.req.query('before')) : undefined))
 })
 
 drawingRoutes.post('/:id/versions', async (c) => {
@@ -215,21 +213,21 @@ drawingRoutes.post('/:id/versions', async (c) => {
   if (!found) return denied(c)
   const { name } = await c.req.json<{ name?: string }>()
   if (typeof name !== 'string' || !name.trim()) return c.json({ error: 'Enter a name.' }, 400)
-  const id = await snapshot(c.env.DB, found.drawing.id, name.trim().slice(0, 100))
-  return id ? c.json({ id }, 201) : denied(c)
+  const rev = await keepCurrent(c.env.DB, found.drawing.id, name.trim().slice(0, 100))
+  return rev === null ? c.json({ error: 'The board is being edited right now. Try again.' }, 409) : c.json({ rev }, 201)
 })
 
-drawingRoutes.get('/:id/versions/:versionId', async (c) => {
+drawingRoutes.get('/:id/versions/:rev', async (c) => {
   const found = await board(c, 'editor')
   if (!found) return denied(c)
-  const scene = await loadVersion(c.env.DB, found.drawing.id, c.req.param('versionId'))
+  const scene = await loadVersion(c.env.DB, found.drawing.id, Number(c.req.param('rev')))
   return scene ? json(JSON.stringify(scene)) : c.json({ error: 'This version does not exist any more.' }, 404)
 })
 
-drawingRoutes.post('/:id/versions/:versionId/restore', async (c) => {
+drawingRoutes.post('/:id/versions/:rev/restore', async (c) => {
   const found = await board(c, 'editor')
   if (!found || !found.user) return denied(c)
-  const saved = await restoreVersion(c.env.DB, found.drawing.id, c.req.param('versionId'), found.user.id)
+  const saved = await restoreVersion(c.env.DB, found.drawing.id, Number(c.req.param('rev')), found.user.id)
   return saved ? c.json({ restored: true, rev: saved.rev }) : c.json({ error: 'The version could not be restored. Try again.' }, 409)
 })
 

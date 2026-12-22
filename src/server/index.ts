@@ -3,6 +3,7 @@ import { cors } from 'hono/cors'
 import { createAuth } from './modules/auth'
 import { authMiddleware, sessionOnlyMiddleware } from './middleware/auth'
 import { drawingRoutes } from './modules/drawings/routes'
+import { trimHistory } from './modules/drawings/history'
 import { shareRoutes } from './modules/shares/routes'
 import { apiTokenRoutes } from './modules/api-tokens/routes'
 import { diagramRoutes } from './modules/api/routes'
@@ -66,5 +67,10 @@ export default {
     // `wrangler dev` fails later requests when a refused request (401, 404) leaves its body unread.
     if (request.body && !request.bodyUsed) await request.arrayBuffer()
     return response
+  },
+  /** Every hour (wrangler.jsonc): make room when the version history fills the database. */
+  async scheduled(_: ScheduledController, env: Bindings) {
+    const { size, rounds } = await trimHistory(env.DB, Number(env.DATABASE_LIMIT_MB || 400) * 1_000_000)
+    console.log(JSON.stringify({ event: 'trim_history', size, rounds }))
   },
 }

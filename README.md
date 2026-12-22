@@ -35,7 +35,7 @@ Excalidraw on Cloudflare. A self-hosted drawing and diagramming tool powered by 
 
 **Editing together.** Open tabs ask for changes every 4 seconds (15 when idle) and merge them per element. A save that is based on an older revision is refused, merged in the browser and sent again, so nobody overwrites a teammate.
 
-**Version history.** While a board is edited, a version is kept about every 10 minutes, and right before a save that removes a lot. Versions are gzipped and images are stored once per board. All versions stay for a day, then one per hour for a week, then one per day for 90 days. Versions with a name stay until the board is deleted.
+**Version history.** Every save can be opened and restored. A save stores only what changed since the one before it, compressed (about 500 bytes for one moved box), and a full copy is kept every 50 saves so any version opens fast. Images are stored once per board. Nothing expires by age: when the database passes 400 MB (`DATABASE_LIMIT_MB`), an hourly job removes the oldest details first. Versions with a name stay until the board is deleted.
 
 ## Connect an AI app (MCP)
 

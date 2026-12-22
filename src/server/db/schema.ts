@@ -136,7 +136,8 @@ export const drawings = sqliteTable('drawings', {
   rev: integer('rev').notNull().default(0),
   commentsRev: integer('comments_rev').notNull().default(0),
   updatedBy: text('updated_by'),
-  lastVersionAt: text('last_version_at'),
+  /** Saves since the last full copy in the version history. null = no full copy to build on yet. */
+  savesSinceFull: integer('saves_since_full'),
   /** Bytes of the stored content, set on every save. The limit is 2 MB. */
   size: integer('size').notNull().default(0),
   createdAt: text('created_at').notNull().default(sql`(datetime('now'))`),
@@ -166,6 +167,8 @@ export const drawingVersions = sqliteTable('drawing_versions', {
   elementCount: integer('element_count'),
   blobKey: text('blob_key').notNull(),
   createdAt: text('created_at').notNull(),
+  /** JSON list of the image ids it needs */
+  files: text('files').notNull().default('[]'),
 })
 
 export const comments = sqliteTable('comments', {

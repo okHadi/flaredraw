@@ -1,4 +1,4 @@
-/** Pure helpers for Excalidraw scenes and version retention. No imports, so `node --test` can load it. */
+/** Pure helpers for Excalidraw scenes. No imports, so `node --test` can load it. */
 
 export type SceneElement = {
   id: string
@@ -69,33 +69,32 @@ export function visibleScene(scene: Scene): Scene {
   return { ...scene, elements, files: usedFiles(elements, scene.files) }
 }
 
-const MINUTE = 60_000
-const HOUR = 60 * MINUTE
-const DAY = 24 * HOUR
+// ─── What changed between two saves ───
 
-/** Save the previous content as a version every 10 minutes, or right before a save that removes a lot. */
-export function shouldSnapshot(input: { lastVersionAt: string | null; previousCount: number; nextCount: number; now?: number }): boolean {
-  const { lastVersionAt, previousCount, nextCount, now = Date.now() } = input
-  if (previousCount === 0) return false
-  if (!lastVersionAt || now - Date.parse(lastVersionAt) >= 10 * MINUTE) return true
-  return nextCount === 0 || (previousCount - nextCount >= 5 && nextCount < previousCount * 0.7)
+/** Enough of an old element to see that it changed. Excalidraw raises the version on every change. */
+export type ElementState = { id: string; version: number | null; nonce: number | null }
+
+/** Deleted elements are left out, so a deletion is just an id. `order` is there only when it changed. */
+export type Delta = { set: SceneElement[]; gone: string[]; order?: string[]; appState: Record<string, unknown> }
+
+/** `before` has the elements that were on the board, in order. */
+export function makeDelta(before: ElementState[], next: Scene): Delta {
+  const old = new Map(before.map((el) => [el.id, el]))
+  const elements = next.elements.filter((el) => !el.isDeleted)
+  const ids = elements.map((el) => el.id)
+  const now = new Set(ids)
+  const set = elements.filter((el) => {
+    const was = old.get(el.id)
+    return !was || was.version === null || was.version !== el.version || was.nonce !== (el.versionNonce ?? null)
+  })
+  const expected = [...before.map((el) => el.id).filter((id) => now.has(id)), ...set.map((el) => el.id).filter((id) => !old.has(id))]
+  const sameOrder = expected.length === ids.length && expected.every((id, i) => id === ids[i])
+  return { set, gone: before.map((el) => el.id).filter((id) => !now.has(id)), ...(sameOrder ? {} : { order: ids }), appState: next.appState }
 }
 
-/**
- * Which versions to drop: keep everything for a day, then the newest per hour for a week, then the
- * newest per day for 90 days. Named versions are always kept. `versions` must be newest first.
- */
-export function versionsToDrop<T extends { name: string | null; createdAt: string }>(versions: T[], now = Date.now()): T[] {
-  const seen = new Set<string>()
-  return versions.filter((v) => {
-    if (v.name) return false
-    const time = Date.parse(v.createdAt)
-    const age = now - time
-    if (age < DAY) return false
-    if (age > 90 * DAY) return true
-    const bucket = age < 7 * DAY ? `h${Math.floor(time / HOUR)}` : `d${Math.floor(time / DAY)}`
-    if (seen.has(bucket)) return true
-    seen.add(bucket)
-    return false
-  })
+export function applyDelta(scene: Scene, { set, gone, order, appState }: Delta): Scene {
+  const elements = new Map(scene.elements.map((el) => [el.id, el]))
+  for (const id of gone) elements.delete(id)
+  for (const el of set) elements.set(el.id, el)
+  return { ...scene, elements: order ? order.flatMap((id) => elements.get(id) ?? []) : [...elements.values()], appState }
 }

@@ -6,6 +6,8 @@ export type Bindings = {
   BROWSER: Fetcher
   BETTER_AUTH_SECRET: string
   BETTER_AUTH_URL: string
+  /** Old version history is removed above this size. Default 400, because the free plan stops at 500. */
+  DATABASE_LIMIT_MB?: string
   /** Comma-separated. When set, only these email domains can hold an account. */
   ALLOWED_EMAIL_DOMAINS?: string
 }

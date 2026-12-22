@@ -1,67 +1,14 @@
 /** Runs the built Worker with an empty local database. Use `pnpm test`, which builds first. */
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { createServer, type AddressInfo } from 'node:net'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { execFileSync } from 'node:child_process'
 import { after, before, test } from 'node:test'
+import { startWorker, type Client as ApiClient, type Reply } from './worker.ts'
 
-/** A port nobody uses, so a Worker left over from another run cannot answer the tests. */
-const PORT = await new Promise<number>((resolve) => {
-  const server = createServer().listen(0, () => {
-    const { port } = server.address() as AddressInfo
-    server.close(() => resolve(port))
-  })
-})
-const BASE = `http://localhost:${PORT}`
-const PASSWORD = 'correct horse battery'
-const state = mkdtempSync(join(tmpdir(), 'boards-test-'))
-let worker: ChildProcess
-let log = ''
-
-before(async () => {
-  execFileSync('npx', ['wrangler', 'd1', 'migrations', 'apply', 'boards-db', '--local', '--persist-to', state], { stdio: 'pipe', env: { ...process.env, CI: '1' } })
-  worker = spawn(
-    'npx',
-    ['wrangler', 'dev', '-c', 'dist/boards/wrangler.json', '--port', String(PORT), '--persist-to', state,
-      '--var', 'BETTER_AUTH_SECRET:test-secret-test-secret-test-secret', `BETTER_AUTH_URL:${BASE}`, 'ALLOWED_EMAIL_DOMAINS:acme.test'],
-    { stdio: ['ignore', 'pipe', 'pipe'], detached: true },
-  )
-  worker.stdout!.on('data', (d) => (log += d))
-  worker.stderr!.on('data', (d) => (log += d))
-  for (let i = 0; i < 60 && worker.exitCode === null; i++) {
-    if (await fetch(`${BASE}/api/health`).then((r) => r.ok, () => false)) return
-    await new Promise((r) => setTimeout(r, 500))
-  }
-  throw new Error('The Worker did not start:\n' + log)
-})
-
-after(() => {
-  if (worker?.pid && worker.exitCode === null) process.kill(-worker.pid)
-  rmSync(state, { recursive: true, force: true })
-})
-
-type Reply = { status: number; body: any; headers: Headers }
-
-class Client {
-  cookie = ''
-  async call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Reply> {
-    const res = await fetch(BASE + path, {
-      method,
-      headers: { 'Content-Type': 'application/json', Origin: BASE, Cookie: this.cookie, ...headers },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(10_000),
-    }).catch((err) => {
-      throw new Error(`${method} ${path}: ${err}\n${log.slice(-3000)}`)
-    })
-    const cookies = res.headers.getSetCookie()
-    if (cookies.length) this.cookie = cookies.map((c) => c.split(';')[0]).join('; ')
-    return { status: res.status, body: await res.json().catch(() => null), headers: res.headers }
-  }
-  signIn = (email: string) => this.call('POST', '/api/auth/sign-in/email', { email, password: PASSWORD })
-}
+const worker = startWorker()
+const { BASE, Client, PASSWORD, state } = worker
+before(worker.ready)
+after(worker.stop)
 
 const owner = new Client()
 const ana = new Client()
@@ -74,7 +21,7 @@ let boardId = ''
 const rect = (id: string, version = 1, extra = {}) => ({ id, type: 'rectangle', version, versionNonce: version, x: 0, y: 0, width: 10, height: 10, ...extra })
 const scene = (elements: unknown[], extra = {}) => ({ type: 'excalidraw', version: 2, source: 'test', elements, appState: {}, files: {}, ...extra })
 
-async function join_(client: Client, email: string, name: string) {
+async function join_(client: ApiClient, email: string, name: string) {
   const { body } = await owner.call('POST', '/api/org/invites', { email })
   const token = body.link.split('/invite/')[1]
   assert.equal((await visitor.call('GET', `/api/join/invites/${token}`)).body.orgName, 'Acme')
@@ -137,7 +84,7 @@ test('a new board is private', async () => {
 })
 
 test('each role can do its own part and no more', async () => {
-  const can = async (who: Client) => {
+  const can = async (who: ApiClient) => {
     const base = `/api/drawings/${boardId}`
     const rev = (await who.call('GET', `${base}/state`)).body?.rev
     return {
@@ -207,11 +154,12 @@ test('a deleted board can be brought back from history, with its images', async 
   await save(scene(elements, { files: { img: image } }))
   await save(scene(elements.map((e) => ({ ...e, isDeleted: true, version: 6 }))))
   const { versions } = (await owner.call('GET', `${path}/versions`)).body
-  assert.equal(versions[0].elementCount, 21)
+  assert.deepEqual([versions[0].elementCount, versions[0].isCurrent, versions[1].elementCount], [0, true, 21])
 
-  const old = (await owner.call('GET', `${path}/versions/${versions[0].id}`)).body
+  const old = (await owner.call('GET', `${path}/versions/${versions[1].rev}`)).body
   assert.equal(old.files.img.dataURL, image.dataURL)
-  assert.equal((await owner.call('POST', `${path}/versions/${versions[0].id}/restore`)).status, 200)
+  assert.equal(old.files.img.mimeType, 'image/png')
+  assert.equal((await owner.call('POST', `${path}/versions/${versions[1].rev}/restore`)).status, 200)
   const now = (await owner.call('GET', `${path}/content`)).body
   assert.equal(now.elements.filter((e: any) => !e.isDeleted).length, 21)
   assert.ok(now.elements.find((e: any) => e.id === 'r0').version > 6, 'open tabs must accept the restored element')
@@ -237,13 +185,46 @@ test('the size is known, and a deleted image frees its space', async () => {
   await owner.call('DELETE', path)
 })
 
-test('a named version is kept, and one revision is stored once', async () => {
+test('a named version is the current board, and one revision is stored once', async () => {
   const path = `/api/drawings/${boardId}/versions`
-  const count = async () => (await owner.call('GET', path)).body.versions.length
-  const first = (await owner.call('POST', path, { name: 'Final' })).body.id
-  const before = await count()
-  assert.equal((await owner.call('POST', path, { name: 'Final 2' })).body.id, first)
-  assert.equal(await count(), before)
+  const { rev } = (await owner.call('GET', `/api/drawings/${boardId}/state`)).body
+  const before = (await owner.call('GET', path)).body.versions.length
+  assert.equal((await owner.call('POST', path, { name: 'Final' })).body.rev, rev)
+  assert.equal((await owner.call('POST', path, { name: 'Final 2' })).body.rev, rev)
+  const { versions } = (await owner.call('GET', path)).body
+  assert.equal(versions.length, before)
+  assert.equal(versions[0].name, 'Final 2')
+})
+
+test('every one of 130 random saves can be opened exactly as it was', async () => {
+  const { id } = (await owner.call('POST', '/api/drawings', { elements: [{ type: 'rectangle', x: 1 }] })).body
+  const path = `/api/drawings/${id}`
+  let seed = 7
+  const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n
+  let elements: any[] = (await owner.call('GET', `${path}/content`)).body.elements
+  const saved = [elements]
+  for (let rev = 0; rev < 130; rev++) {
+    elements = elements.map((el) => (random(4) ? el : { ...el, x: random(999), version: (el.version ?? 0) + 1, versionNonce: random(1e9) }))
+    if (random(3)) elements = [...elements, rect(`n${rev}`, 1, { text: 'é✓' })]
+    if (!random(5)) elements = elements.map((el) => (random(3) ? el : { ...el, isDeleted: true, version: (el.version ?? 0) + 1 }))
+    if (!random(6)) elements = [...elements.slice(3), ...elements.slice(0, 3)]
+    if (!random(8)) elements = elements.filter((el) => !el.isDeleted)
+    const appState = { viewBackgroundColor: `#${random(9)}` }
+    assert.equal((await owner.call('PUT', `${path}/content?baseRev=${rev}`, scene(elements, { appState }))).status, 200)
+    saved.push(Object.assign(elements.filter((el) => !el.isDeleted), { appState }))
+  }
+  for (const [rev, expected] of saved.entries()) {
+    const { status, body } = await owner.call('GET', `${path}/versions/${rev}`)
+    assert.equal(status, 200, `revision ${rev}`)
+    assert.deepEqual(body.elements, [...expected], `revision ${rev}`)
+    if (rev) assert.equal(body.appState.viewBackgroundColor, (expected as any).appState.viewBackgroundColor)
+  }
+  const { versions, hasMore } = (await owner.call('GET', `${path}/versions`)).body
+  assert.deepEqual(versions.map((v: any) => v.rev), saved.map((_, i) => 130 - i))
+  assert.equal(hasMore, false)
+  assert.equal((await owner.call('GET', `${path}/versions?before=10`)).body.versions[0].rev, 9)
+  assert.equal((await owner.call('GET', `${path}/versions/131`)).status, 404)
+  await owner.call('DELETE', path)
 })
 
 test('a script that overwrites the board leaves the old content in history', async () => {
@@ -281,7 +262,7 @@ test('MCP tools follow the same access rules', async () => {
 })
 
 /** Goes through sign-in the way an AI app does. */
-async function connect(who: Client, redirectUri = 'http://localhost:41234/callback', registered = redirectUri) {
+async function connect(who: ApiClient, redirectUri = 'http://localhost:41234/callback', registered = redirectUri) {
   const { body: app } = await visitor.call('POST', '/oauth/register', { client_name: 'Test app', redirect_uris: [registered] })
   const verifier = 'v'.repeat(50)
   const challenge = createHash('sha256').update(verifier).digest('base64url')
@@ -399,6 +380,6 @@ test('deleting a board removes everything it had', async () => {
   assert.equal((await owner.call('DELETE', `/api/drawings/${boardId}`)).status, 200)
   assert.equal((await owner.call('GET', `/api/drawings/${boardId}`)).status, 404)
   const out = execFileSync('npx', ['wrangler', 'd1', 'execute', 'boards-db', '--local', '--persist-to', state, '--json', '--command',
-    `SELECT (SELECT count(*) FROM blobs WHERE key LIKE '%${boardId}%') + (SELECT count(*) FROM comments) + (SELECT count(*) FROM drawing_versions WHERE drawing_id = '${boardId}') AS left_over`])
+    `SELECT (SELECT count(*) FROM blobs WHERE key LIKE '%${boardId}%') + (SELECT count(*) FROM comments) + (SELECT count(*) FROM drawing_versions WHERE drawing_id = '${boardId}') + (SELECT count(*) FROM drawing_saves WHERE drawing_id = '${boardId}') AS left_over`])
   assert.equal(JSON.parse(out.toString())[0].results[0].left_over, 0)
 })

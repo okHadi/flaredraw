@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { makeScene, replaceScene, shouldSnapshot, versionsToDrop, visibleScene } from '../src/server/modules/drawings/scene.ts'
+import { applyDelta, makeDelta, makeScene, replaceScene, visibleScene } from '../src/server/modules/drawings/scene.ts'
 
 const el = (id: string, version: number, extra = {}) => ({ id, version, versionNonce: version * 7, ...extra })
 
@@ -26,26 +26,14 @@ test('viewers get no deleted elements and none of their images', () => {
   assert.deepEqual(scene.files, { f1: 1 })
 })
 
-test('a version is kept every 10 minutes, and before a large deletion', () => {
-  const now = Date.parse('2026-01-01T12:00:00Z')
-  const ago = (minutes: number) => new Date(now - minutes * 60_000).toISOString()
-  const check = (lastVersionAt: string | null, previousCount: number, nextCount: number) => shouldSnapshot({ lastVersionAt, previousCount, nextCount, now })
-  assert.equal(check(null, 0, 5), false)
-  assert.equal(check(null, 5, 6), true)
-  assert.equal(check(ago(2), 100, 99), false)
-  assert.equal(check(ago(11), 100, 101), true)
-  assert.equal(check(ago(2), 100, 50), true)
-  assert.equal(check(ago(2), 2, 0), true)
-})
-
-test('old versions thin out, named ones stay', () => {
-  const now = Date.parse('2026-06-01T00:00:00Z')
-  const versions = []
-  for (let minutes = 0; minutes < 120 * 24 * 60; minutes += 10) versions.push({ name: null as string | null, createdAt: new Date(now - minutes * 60_000).toISOString() })
-  versions.at(-1)!.name = 'First draft'
-  const dropped = new Set(versionsToDrop(versions, now))
-  const kept = versions.filter((v) => !dropped.has(v))
-  assert.ok(kept.includes(versions.at(-1)!))
-  assert.ok(kept.includes(versions[0]))
-  assert.ok(kept.length > 350 && kept.length < 400, `kept ${kept.length}`)
+test('a save stores only what changed', () => {
+  const before = [el('a', 1), el('b', 1), el('c', 1)]
+  const states = before.map((e) => ({ id: e.id, version: e.version, nonce: e.versionNonce }))
+  const moved = makeScene({ elements: [el('a', 1), el('b', 2), el('c', 2, { isDeleted: true }), el('d', 1)] })
+  const delta = makeDelta(states, moved)
+  assert.deepEqual([delta.set.map((e) => e.id), delta.gone, delta.order], [['b', 'd'], ['c'], undefined])
+  assert.deepEqual(applyDelta(makeScene({ elements: before }), delta).elements, [el('a', 1), el('b', 2), el('d', 1)])
+  assert.deepEqual(makeDelta(states, makeScene({ elements: [before[2], before[0], before[1]] })), {
+    set: [], gone: [], order: ['c', 'a', 'b'], appState: { viewBackgroundColor: '#ffffff' },
+  })
 })
