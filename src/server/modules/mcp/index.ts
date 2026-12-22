@@ -1,1 +1,0 @@
-export { mcpRoutes } from './routes'

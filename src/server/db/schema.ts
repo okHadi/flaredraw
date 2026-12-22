@@ -62,37 +62,33 @@ export const apiTokens = sqliteTable('api_tokens', {
   createdAt: text('created_at').notNull().default(sql`(datetime('now'))`),
 })
 
-// ─── MCP OAuth ───
+// ─── Connected AI apps (MCP) ───
 
-export const mcpOAuthClients = sqliteTable('mcp_oauth_clients', {
-  clientId: text('client_id').primaryKey(),
-  clientSecret: text('client_secret'),
-  redirectUris: text('redirect_uris').notNull(), // JSON array
-  clientName: text('client_name'),
-  createdAt: text('created_at').notNull().default(sql`(datetime('now'))`),
-})
-
-export const mcpOAuthCodes = sqliteTable('mcp_oauth_codes', {
-  code: text('code').primaryKey(),
+/** Handed to the app after the user presses Allow, and swapped for tokens within minutes. Times are in seconds. */
+export const connectionCodes = sqliteTable('connection_codes', {
+  codeHash: text('code_hash').primaryKey(),
+  userId: text('user_id').notNull(),
   clientId: text('client_id').notNull(),
-  userId: text('user_id'),
+  clientName: text('client_name').notNull(),
   redirectUri: text('redirect_uri').notNull(),
   codeChallenge: text('code_challenge').notNull(),
-  codeChallengeMethod: text('code_challenge_method').notNull().default('S256'),
-  scope: text('scope'),
-  clientState: text('client_state'),
   expiresAt: integer('expires_at').notNull(),
-  used: integer('used', { mode: 'boolean' }).default(false),
 })
 
-export const mcpOAuthTokens = sqliteTable('mcp_oauth_tokens', {
-  token: text('token').primaryKey(), // SHA-256 hash
+/** One row per connected app. Refreshing replaces the tokens in place. Only hashes are stored. */
+export const connections = sqliteTable('connections', {
+  id: text('id').primaryKey(),
+  userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
   clientId: text('client_id').notNull(),
-  userId: text('user_id').notNull().references(() => users.id),
-  scope: text('scope'),
-  expiresAt: integer('expires_at').notNull(),
-  refreshToken: text('refresh_token').unique(), // SHA-256 hash
-  refreshExpiresAt: integer('refresh_expires_at'),
+  clientName: text('client_name').notNull(),
+  accessHash: text('access_hash').notNull().unique(),
+  accessExpiresAt: integer('access_expires_at').notNull(),
+  refreshHash: text('refresh_hash').notNull().unique(),
+  refreshExpiresAt: integer('refresh_expires_at').notNull(),
+  previousRefreshHash: text('previous_refresh_hash'),
+  refreshedAt: integer('refreshed_at').notNull(),
+  createdAt: text('created_at').notNull(),
+  lastUsedAt: text('last_used_at'),
 })
 
 // ─── Team (one organization per deployment) ───

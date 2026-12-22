@@ -32,14 +32,14 @@ pnpm db:migrate:remote # Apply migrations to production D1
 - Content sent to viewers goes through `visibleScene()`, because saved boards keep deleted elements for a day.
 - Migrations after 0002 are written by hand (`drizzle/*.sql` + `meta/_journal.json`), so do not trust a `db:generate` diff.
 - Login redirect: `window.location.href`, not `navigate()` (SPA race condition)
-- `run_worker_first` in wrangler.jsonc must include ALL non-asset Worker routes, not just `/api/*`. OAuth (`/.well-known/*`, `/oauth/*`) and any future server routes need explicit entries or the SPA fallback serves `index.html`.
+- `run_worker_first` in wrangler.jsonc must include ALL non-asset Worker routes, not just `/api/*`. MCP and its sign-in (`/mcp`, `/.well-known/*`, `/oauth/*`) and any future server routes need explicit entries or the SPA fallback serves `index.html`.
 
 ## Auth
 
 Only team members (`members` table) count as signed in. Three authentication methods:
 - **Web UI**: email + password, better-auth session cookies
 - **API tokens**: Bearer token auth with `fd_` prefixed tokens (SHA-256 hashed in D1)
-- **MCP OAuth 2.1**: Full OAuth flow for Claude AI: discovery, dynamic client registration, PKCE, Google OAuth proxy (needs GOOGLE_CLIENT_ID/SECRET, only for people already in the team). Tokens stored as SHA-256 hashes in `mcp_oauth_tokens` table.
+- **Connected AI apps**: OAuth 2.1 with our own sign-in (`modules/mcp/oauth.ts`): discovery, registration, PKCE, the `/connect` page with Allow, rotating tokens stored as hashes in `connections`. These tokens work only on `/mcp`.
 
 Dual-auth middleware in `src/server/middleware/auth.ts` supports all three methods. Token management (Settings page) is session-only: can't manage tokens via tokens.
 
@@ -48,22 +48,22 @@ Dual-auth middleware in `src/server/middleware/auth.ts` supports all three metho
 | Endpoint | Auth | Description |
 |----------|------|-------------|
 | `GET /api/health` | None | Health check |
-| `GET /api/mcp` | None | MCP server info (discovery) |
-| `POST /api/mcp/message` | Bearer/Session/OAuth | MCP Streamable HTTP (JSON-RPC) |
+| `POST /mcp` | API token or connected app | MCP Streamable HTTP (JSON-RPC) |
+| `/api/connections` | Session only | Connected apps: list, disconnect, and answer a request (`/request`) |
 | `GET /api/join/status`, `POST /api/join/setup` | None | First-run setup |
 | `GET/POST /api/join/invites/:token` | None | Open / accept an invite |
 | `/api/org`, `/api/org/invites`, `/api/org/members` | Session only | Team management (owner, admins) |
-| `GET /api/drawings` | Bearer/Session/OAuth | Own boards and boards shared with the user |
+| `GET /api/drawings` | Bearer/Session | Own boards and boards shared with the user |
 | `GET /api/drawings/:id`, `/content`, `/state` | Viewer, or none if public | Board, content, revision |
 | `PUT /api/drawings/:id/content[?baseRev=N]` | Editor | Save (with baseRev) or replace the board |
 | `/api/drawings/:id/access` | Owner | Sharing |
 | `/api/drawings/:id/versions` | Editor | Version history |
 | `/api/drawings/:id/comments` | Commenter | Comments |
-| `POST /api/drawings` | Bearer/Session/OAuth | Create drawing (accepts optional elements/title) |
-| `POST /api/v1/diagram` | Bearer/Session/OAuth | Create in one step. Private unless `"public": true` |
+| `POST /api/drawings` | Bearer/Session | Create drawing (accepts optional elements/title) |
+| `POST /api/v1/diagram` | Bearer/Session | Create in one step. Private unless `"public": true` |
 | `GET /api/shares/:id`, `/png` | None | Content and PNG of a public board |
-| `PUT /api/shares/:id/png` | Bearer/Session/OAuth | Upload client-generated PNG |
-| `POST /api/shares/:id/png` | Bearer/Session/OAuth | Trigger server-side PNG via Browser Rendering |
+| `PUT /api/shares/:id/png` | Bearer/Session | Upload client-generated PNG |
+| `POST /api/shares/:id/png` | Bearer/Session | Trigger server-side PNG via Browser Rendering |
 | `GET /api/api-tokens` | Session only | List tokens |
 | `POST /api/api-tokens` | Session only | Create token (returns raw once) |
 | `DELETE /api/api-tokens/:id` | Session only | Revoke token |
@@ -74,41 +74,21 @@ Dual-auth middleware in `src/server/middleware/auth.ts` supports all three metho
 |----------|-------------|
 | `GET /.well-known/oauth-protected-resource` | MCP OAuth discovery |
 | `GET /.well-known/oauth-authorization-server` | OAuth server metadata |
-| `POST /oauth/register` | Dynamic client registration |
-| `GET /oauth/authorize` | Start OAuth flow (redirects to Google) |
-| `GET /oauth/callback` | Google OAuth callback (issues auth code) |
+| `POST /oauth/register` | Registration. The client id holds the app's details, so nothing is stored |
+| `/connect` | The page where the user presses Allow (React, `ConnectPage.tsx`) |
 | `POST /oauth/token` | Token exchange (PKCE verified) + refresh |
 
 ## MCP Server
 
-Streamable HTTP at `/api/mcp/message`. Stateless mode (fresh server per request, no session persistence). Uses `WebStandardStreamableHTTPServerTransport` for Workers compatibility.
+Streamable HTTP at `/mcp`. Stateless mode (fresh server per request, no session persistence). Uses `WebStandardStreamableHTTPServerTransport` for Workers compatibility.
 
 **Tools**: read_guide, list_drawings, get_drawing, create_drawing, update_drawing, delete_drawing, share_drawing, create_diagram
 
 **Resources**: `excalidraw://guide/elements`: element sizing guide (also available as `read_guide` tool since not all MCP clients support resources)
 
-**Config, OAuth (recommended, for Claude AI)**:
-```json
-{
-  "mcpServers": {
-    "flaredraw": {
-      "url": "https://<your-domain>/api/mcp/message"
-    }
-  }
-}
-```
+**Connecting**: only the address `https://<your-domain>/mcp` is needed. The app opens the browser, and the user presses Allow. Ready-made buttons and commands are on the Settings page (`AiApps.tsx`). Scripts can send an API token instead: `Authorization: Bearer fd_...`.
 
-**Config, Bearer token (for scripts/automation)**:
-```json
-{
-  "mcpServers": {
-    "flaredraw": {
-      "url": "https://<your-domain>/api/mcp/message",
-      "headers": { "Authorization": "Bearer YOUR_TOKEN_HERE" }
-    }
-  }
-}
-```
+Do not advertise Client ID Metadata Documents: chatgpt.com answers Workers with 403, so Codex and ChatGPT could not connect (checked December 2026). `clients.ts` explains it.
 
 ## PNG Export
 
@@ -128,8 +108,8 @@ src/
     lib/           # API client, auth client, utils
   server/          # Hono Worker
     modules/       # Feature modules (auth, org, drawings, shares, api-tokens, api, mcp, export)
-    db/            # Drizzle schema + MCP OAuth tables (mcpOAuthClients, mcpOAuthCodes, mcpOAuthTokens)
-    middleware/    # Auth (triple: session + Bearer token + MCP OAuth)
+    db/            # Drizzle schema
+    middleware/    # Auth (session or API token)
 ```
 
 ## Build Journal

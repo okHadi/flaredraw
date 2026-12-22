@@ -2,11 +2,11 @@ import type { Context, Next } from 'hono'
 import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/d1'
 import { createAuth } from '../modules/auth'
-import { apiTokens, mcpOAuthTokens, members, users } from '../db/schema'
+import { apiTokens, members, users } from '../db/schema'
 import type { AuthMethod, User } from '../types'
 
 /** Only current team members count as signed in, so removing a person cuts off every session and token at once. */
-async function findMember(d1: D1Database, userId: string): Promise<User | null> {
+export async function findMember(d1: D1Database, userId: string): Promise<User | null> {
   const [user] = await drizzle(d1)
     .select({ id: users.id, name: users.name, email: users.email, orgRole: members.role })
     .from(members)
@@ -45,8 +45,19 @@ export async function generateToken(): Promise<{ raw: string; hash: string; pref
   return { raw, hash, prefix }
 }
 
+/** The user behind an API token (fd_...), or null when it is unknown or expired. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function findTokenUser(c: Context<any>, rawToken: string): Promise<User | null> {
+  const db = drizzle(c.env.DB)
+  const [token] = await db.select().from(apiTokens).where(eq(apiTokens.token, await hashToken(rawToken))).limit(1)
+  if (!token || (token.expiresAt && new Date(token.expiresAt) < new Date())) return null
+  c.executionCtx.waitUntil(db.update(apiTokens).set({ lastUsedAt: new Date().toISOString() }).where(eq(apiTokens.id, token.id)))
+  return findMember(c.env.DB, token.userId)
+}
+
 /**
- * Dual-auth middleware: supports Bearer token OR session cookie.
+ * Dual-auth middleware: supports an API token OR the session cookie.
+ * Tokens of connected AI apps work only on /mcp (modules/mcp/routes.ts).
  * Sets c.var.user and c.var.authMethod on success.
  * With `optional`, a visitor who is not signed in passes with user = null (for public links).
  */
@@ -55,78 +66,13 @@ export function authMiddleware({ optional = false } = {}) {
   return async (c: Context<any>, next: Next) => {
     const authHeader = c.req.header('Authorization')
 
-    // Try Bearer token first
+    // Try the API token first
     if (authHeader?.startsWith('Bearer ')) {
-      const rawToken = authHeader.slice(7)
-      const db = drizzle(c.env.DB)
-
-      if (rawToken.startsWith('fd_')) {
-        const hash = await hashToken(rawToken)
-
-        const [tokenRecord] = await db
-          .select()
-          .from(apiTokens)
-          .where(eq(apiTokens.token, hash))
-          .limit(1)
-
-        if (!tokenRecord) {
-          return c.json({ error: 'Invalid API token' }, 401)
-        }
-
-        // Check expiry
-        if (tokenRecord.expiresAt && new Date(tokenRecord.expiresAt) < new Date()) {
-          return c.json({ error: 'API token expired' }, 401)
-        }
-
-        // Look up user
-        const user = await findMember(c.env.DB, tokenRecord.userId)
-
-        if (!user) {
-          return c.json({ error: 'Token user not found' }, 401)
-        }
-
-        c.set('user', user)
-        c.set('authMethod', 'api-token' as AuthMethod)
-
-        // Fire-and-forget: update lastUsedAt
-        c.executionCtx.waitUntil(
-          db
-            .update(apiTokens)
-            .set({ lastUsedAt: new Date().toISOString() })
-            .where(eq(apiTokens.id, tokenRecord.id))
-        )
-
-        return next()
-      }
-
-      // Non-fd_ Bearer token → check MCP OAuth tokens
-      const tokenHash = await hashToken(rawToken)
-      const [oauthToken] = await db
-        .select()
-        .from(mcpOAuthTokens)
-        .where(eq(mcpOAuthTokens.token, tokenHash))
-        .limit(1)
-
-      if (oauthToken) {
-        // Check expiry
-        if (oauthToken.expiresAt < Math.floor(Date.now() / 1000)) {
-          return c.json({ error: 'OAuth token expired' }, 401)
-        }
-
-        // Look up user
-        const user = await findMember(c.env.DB, oauthToken.userId)
-
-        if (!user) {
-          return c.json({ error: 'Token user not found' }, 401)
-        }
-
-        c.set('user', user)
-        c.set('authMethod', 'mcp-oauth' as AuthMethod)
-        return next()
-      }
-
-      // Unknown Bearer token
-      return c.json({ error: 'Invalid token' }, 401)
+      const user = await findTokenUser(c, authHeader.slice(7))
+      if (!user) return c.json({ error: 'Invalid or expired API token' }, 401)
+      c.set('user', user)
+      c.set('authMethod', 'api-token' as AuthMethod)
+      return next()
     }
 
     // Fall back to session cookie

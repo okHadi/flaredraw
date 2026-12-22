@@ -6,14 +6,12 @@ export type Bindings = {
   BROWSER: Fetcher
   BETTER_AUTH_SECRET: string
   BETTER_AUTH_URL: string
-  GOOGLE_CLIENT_ID: string
-  GOOGLE_CLIENT_SECRET: string
   /** Comma-separated. When set, only these email domains can hold an account. */
   ALLOWED_EMAIL_DOMAINS?: string
 }
 
 export type User = { id: string; name: string; email: string; orgRole: OrgRole }
-export type AuthMethod = 'session' | 'api-token' | 'mcp-oauth'
+export type AuthMethod = 'session' | 'api-token'
 
 /** Routes where the visitor is always signed in. */
 export type AuthedEnv = { Bindings: Bindings; Variables: { user: User; authMethod: AuthMethod } }

@@ -77,6 +77,12 @@ export const api = {
     getInvite: (token: string) => fetchAPI<{ email: string; inviterName: string; orgName: string }>(`/join/invites/${token}`),
     acceptInvite: (token: string, input: { name: string; password: string }) => fetchAPI<{ email: string }>(`/join/invites/${token}`, 'POST', input),
   },
+  connections: {
+    list: () => fetchAPI<{ connections: Connection[] }>('/connections'),
+    delete: (id: string) => fetchAPI(`/connections/${id}`, 'DELETE'),
+    getRequest: (search: string) => fetchAPI<ConnectRequest>(`/connections/request${search}`),
+    answer: (request: Record<string, string>, allow: boolean) => fetchAPI<{ redirect: string }>('/connections/request', 'POST', { request, allow }),
+  },
   org: {
     get: () => fetchAPI<Org>('/org'),
     rename: (name: string) => fetchAPI('/org', 'PATCH', { name }),
@@ -152,6 +158,12 @@ export type Org = {
   members: { id: string; name: string; email: string; role: OrgRole }[]
   invites: { id: string; email: string; role: OrgRole; expiresAt: string }[]
 }
+
+/** An AI app that may use the boards of the signed-in user */
+export type Connection = { id: string; appName: string; createdAt: string; lastUsedAt: string | null }
+
+/** `host` is null when the app runs on the user's own computer */
+export type ConnectRequest = { appName: string; host: string | null; email: string }
 
 export type DrawingContent = {
   type: string

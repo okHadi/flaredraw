@@ -43,6 +43,13 @@
       "when": 1797930000000,
       "tag": "0005_board_size",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797940000000,
+      "tag": "0006_app_connections",
+      "breakpoints": true
     }
   ]
 }

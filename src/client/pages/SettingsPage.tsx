@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { AiApps } from '@/client/components/AiApps'
 
 type ApiToken = {
   id: string
@@ -81,33 +82,6 @@ export function SettingsPage() {
     })
   }
 
-  const mcpConfigOAuth = JSON.stringify(
-    {
-      mcpServers: {
-        flaredraw: {
-          url: `${window.location.origin}/api/mcp/message`,
-        },
-      },
-    },
-    null,
-    2,
-  )
-
-  const mcpConfigToken = JSON.stringify(
-    {
-      mcpServers: {
-        flaredraw: {
-          url: `${window.location.origin}/api/mcp/message`,
-          headers: {
-            Authorization: 'Bearer YOUR_TOKEN_HERE',
-          },
-        },
-      },
-    },
-    null,
-    2,
-  )
-
   return (
     <div className="min-h-full bg-zinc-50 dark:bg-zinc-950">
       {/* Header */}
@@ -128,11 +102,13 @@ export function SettingsPage() {
       </header>
 
       <main className="mx-auto max-w-3xl px-6 py-8 space-y-10">
+        <AiApps />
+
         {/* API Tokens Section */}
         <section>
           <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">API Tokens</h2>
           <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-            Create tokens to access your boards via the API or MCP.
+            Only needed for your own scripts. AI apps connect without a token.
           </p>
 
           {/* New token display (shown once after creation) */}
@@ -168,7 +144,7 @@ export function SettingsPage() {
               value={newTokenName}
               onChange={(e) => setNewTokenName(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && handleCreate()}
-              placeholder="Token name (e.g. Claude AI)"
+              placeholder="Token name (e.g. Weekly report script)"
               className="flex-1 rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 placeholder-zinc-400 focus:border-zinc-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100 dark:placeholder-zinc-500"
             />
             <button
@@ -211,50 +187,6 @@ export function SettingsPage() {
               ))}
             </div>
           )}
-        </section>
-
-        {/* MCP Configuration Section */}
-        <section>
-          <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">MCP Configuration</h2>
-          <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-            Add this to your Claude AI or Claude Code MCP settings to use the board tools.
-          </p>
-
-          <h3 className="mt-4 text-sm font-medium text-zinc-900 dark:text-zinc-100">
-            Option 1: OAuth (recommended)
-          </h3>
-          <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-            Claude will prompt you to sign in with Google. No token needed.
-          </p>
-          <div className="mt-2 relative">
-            <pre className="overflow-x-auto rounded-lg border border-zinc-200 bg-zinc-100 p-4 text-xs font-mono text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200">
-              {mcpConfigOAuth}
-            </pre>
-            <button
-              onClick={() => handleCopy(mcpConfigOAuth)}
-              className="absolute right-2 top-2 rounded-md border border-zinc-300 bg-white px-2 py-1 text-xs text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-700"
-            >
-              {copied ? 'Copied!' : 'Copy'}
-            </button>
-          </div>
-
-          <h3 className="mt-4 text-sm font-medium text-zinc-900 dark:text-zinc-100">
-            Option 2: API Token
-          </h3>
-          <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-            Create a token above and paste it into the config.
-          </p>
-          <div className="mt-2 relative">
-            <pre className="overflow-x-auto rounded-lg border border-zinc-200 bg-zinc-100 p-4 text-xs font-mono text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200">
-              {mcpConfigToken}
-            </pre>
-            <button
-              onClick={() => handleCopy(mcpConfigToken)}
-              className="absolute right-2 top-2 rounded-md border border-zinc-300 bg-white px-2 py-1 text-xs text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-700"
-            >
-              {copied ? 'Copied!' : 'Copy'}
-            </button>
-          </div>
         </section>
 
         {/* API Usage Section */}

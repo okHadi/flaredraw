@@ -7,7 +7,7 @@ import { shareRoutes } from './modules/shares/routes'
 import { apiTokenRoutes } from './modules/api-tokens/routes'
 import { diagramRoutes } from './modules/api/routes'
 import { mcpRoutes } from './modules/mcp/routes'
-import { oauthRoutes, wellKnownRoutes } from './modules/mcp/oauth-routes'
+import { connectionRoutes, oauthRoutes } from './modules/mcp/oauth'
 import { joinRoutes } from './modules/org/join-routes'
 import { orgRoutes } from './modules/org/routes'
 import type { AuthedEnv, Bindings } from './types'
@@ -15,19 +15,11 @@ import { d1Storage } from './storage'
 
 const app = new Hono<AuthedEnv>()
 
-// .well-known OAuth discovery (must be at root, before CORS)
-wellKnownRoutes(app as any)
-
 // CORS: other sites may call the API with a token, never with the visitor's cookies
 app.use('/api/*', cors({
   origin: (origin) => origin || '',
   allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowHeaders: ['Content-Type', 'Authorization'],
-}))
-app.use('/oauth/*', cors({
-  origin: (origin) => origin || '',
-  allowMethods: ['GET', 'POST', 'OPTIONS'],
-  allowHeaders: ['Content-Type'],
 }))
 
 // Health check
@@ -53,8 +45,8 @@ app.use('/api/api-tokens/*', sessionOnlyMiddleware())
 // Diagram API: dual auth
 app.use('/api/v1/*', authMiddleware())
 
-// MCP routes: dual auth (info endpoint is public, message requires auth)
-app.use('/api/mcp/message', authMiddleware())
+// Connecting an AI app is the user's own decision: session-only
+app.use('/api/connections/*', sessionOnlyMiddleware())
 
 // Mount routes
 app.route('/api/drawings', drawingRoutes as unknown as Hono<AuthedEnv>)
@@ -63,8 +55,9 @@ app.route('/api/join', joinRoutes)
 app.route('/api/org', orgRoutes)
 app.route('/api/api-tokens', apiTokenRoutes)
 app.route('/api/v1', diagramRoutes)
-app.route('/api/mcp', mcpRoutes)
-app.route('/oauth', oauthRoutes)
+app.route('/api/connections', connectionRoutes)
+app.route('/mcp', mcpRoutes)
+app.route('/', oauthRoutes)
 
 // Drawings are stored in D1 (see ./storage) so the app needs no R2 bucket.
 export default {

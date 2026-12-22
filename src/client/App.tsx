@@ -8,6 +8,7 @@ import { SharedDrawingPage } from './pages/SharedDrawingPage'
 import { SetupPage } from './pages/SetupPage'
 import { InvitePage } from './pages/InvitePage'
 import { TeamPage } from './pages/TeamPage'
+import { ConnectPage } from './pages/ConnectPage'
 import { FullPageMessage } from './components/FullPageMessage'
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
@@ -28,6 +29,7 @@ export function App() {
       <Route path="/login" element={<LoginPage />} />
       <Route path="/setup" element={<SetupPage />} />
       <Route path="/invite/:token" element={<InvitePage />} />
+      <Route path="/connect" element={<ConnectPage />} />
       <Route path="/s/:shareId" element={<SharedDrawingPage />} />
       <Route
         path="/"

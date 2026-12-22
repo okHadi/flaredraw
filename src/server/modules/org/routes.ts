@@ -110,7 +110,8 @@ orgRoutes.delete('/members/:id', async (c) => {
     run('DELETE FROM session WHERE userId = ?'),
     run('DELETE FROM account WHERE userId = ?'),
     run('DELETE FROM api_tokens WHERE user_id = ?'),
-    run('DELETE FROM mcp_oauth_tokens WHERE user_id = ?'),
+    run('DELETE FROM connections WHERE user_id = ?'),
+    run('DELETE FROM connection_codes WHERE user_id = ?'),
     run('DELETE FROM invites WHERE invited_by = ?'),
     run('DELETE FROM members WHERE user_id = ?'),
   ])

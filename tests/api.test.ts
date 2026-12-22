@@ -1,5 +1,6 @@
 /** Runs the built Worker with an empty local database. Use `pnpm test`, which builds first. */
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer, type AddressInfo } from 'node:net'
@@ -265,15 +266,13 @@ test('comments: replies, resolve, and only your own can be deleted', async () =>
   assert.ok(!left.some((c: any) => c.id === id || c.parentId === id))
 })
 
+const mcp = (token: string, method: string, params: unknown = {}) =>
+  new Client().call('POST', '/mcp', { jsonrpc: '2.0', id: 1, method, params }, { Authorization: `Bearer ${token}`, Accept: 'application/json, text/event-stream' })
+
 test('MCP tools follow the same access rules', async () => {
   const token = (await ben.call('POST', '/api/api-tokens', { name: 'mcp' })).body.token
-  const tool = async (name: string, args: unknown) => {
-    const res = await new Client().call('POST', '/api/mcp/message', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, {
-      Authorization: `Bearer ${token}`,
-      Accept: 'application/json, text/event-stream',
-    })
-    return JSON.parse(res.body.result.content[0].text)
-  }
+  const tool = async (name: string, args: unknown) =>
+    JSON.parse((await mcp(token, 'tools/call', { name, arguments: args })).body.result.content[0].text)
   assert.equal((await tool('get_drawing', { drawingId: boardId })).drawing.role, 'commenter')
   assert.ok((await tool('update_drawing', { drawingId: boardId, elements: [] })).error)
   assert.ok((await tool('share_drawing', { drawingId: boardId })).error)
@@ -281,10 +280,114 @@ test('MCP tools follow the same access rules', async () => {
   assert.ok((await tool('create_diagram', { title: 'x', public: true })).shareUrl)
 })
 
+/** Goes through sign-in the way an AI app does. */
+async function connect(who: Client, redirectUri = 'http://localhost:41234/callback', registered = redirectUri) {
+  const { body: app } = await visitor.call('POST', '/oauth/register', { client_name: 'Test app', redirect_uris: [registered] })
+  const verifier = 'v'.repeat(50)
+  const challenge = createHash('sha256').update(verifier).digest('base64url')
+  const request: Record<string, string> = { response_type: 'code', client_id: app.client_id, redirect_uri: redirectUri, code_challenge: challenge, code_challenge_method: 'S256', state: 's&1', resource: `${BASE}/mcp` }
+  const answer = (allow: boolean, change = {}) => who.call('POST', '/api/connections/request', { allow, request: { ...request, ...change } })
+  const token = async (form: Record<string, string>) => {
+    const res = await fetch(`${BASE}/oauth/token`, { method: 'POST', body: new URLSearchParams({ client_id: app.client_id, ...form }) })
+    return { status: res.status, body: (await res.json()) as any }
+  }
+  const redeem = (code: string, change = {}) => token({ grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: redirectUri, ...change })
+  const refresh = (refresh_token: string) => token({ grant_type: 'refresh_token', refresh_token })
+  const allow = async () => new URL((await answer(true)).body.redirect).searchParams.get('code')!
+  return { app, request, answer, redeem, refresh, allow }
+}
+
+test('an AI app finds the sign-in by itself and connects after Allow', async () => {
+  const refused = await visitor.call('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' })
+  assert.equal(refused.status, 401)
+  const metadata = refused.headers.get('WWW-Authenticate')!.match(/resource_metadata="([^"]+)"/)![1]
+  const resource = (await visitor.call('GET', new URL(metadata).pathname)).body
+  assert.equal(resource.resource, `${BASE}/mcp`)
+  const server = (await visitor.call('GET', '/.well-known/oauth-authorization-server')).body
+  assert.equal(server.issuer, resource.authorization_servers[0])
+
+  const app = await connect(ben, 'http://localhost:41234/callback', 'http://localhost/callback')
+  const asked = await ben.call('GET', `/api/connections/request?${new URLSearchParams(app.request)}`)
+  assert.deepEqual(asked.body, { appName: 'Test app', host: null, email: 'ben@acme.test' })
+  assert.equal((await visitor.call('POST', '/api/connections/request', { allow: true, request: app.request })).status, 401)
+
+  const back = new URL((await app.answer(true)).body.redirect)
+  assert.equal(back.origin, 'http://localhost:41234')
+  assert.equal(back.searchParams.get('state'), 's&1')
+  assert.equal(back.searchParams.get('iss'), server.issuer)
+  const first = await app.redeem(back.searchParams.get('code')!)
+  assert.equal(first.status, 200)
+  const tools = (await mcp(first.body.access_token, 'tools/list')).body.result.tools
+  assert.ok(tools.some((t: any) => t.name === 'list_drawings' && t.annotations.readOnlyHint))
+
+  const get = await visitor.call('GET', '/mcp', undefined, { Authorization: `Bearer ${first.body.access_token}` })
+  assert.equal(get.status, 405)
+
+  // The token opens boards through /mcp only
+  for (const path of ['/api/drawings', '/api/org', '/api/api-tokens', '/api/connections']) {
+    assert.equal((await visitor.call('GET', path, undefined, { Authorization: `Bearer ${first.body.access_token}` })).status, 401, path)
+  }
+
+  // Refreshing twice with one token works (two windows), and the old access token ends
+  const [one, two] = [await app.refresh(first.body.refresh_token), await app.refresh(first.body.refresh_token)]
+  assert.deepEqual([one.status, two.status], [200, 200])
+  assert.equal((await mcp(first.body.access_token, 'tools/list')).status, 401)
+  assert.equal((await mcp(two.body.access_token, 'tools/list')).status, 200)
+
+  // Ben sees one connection and only Ben can end it
+  const { connections } = (await ben.call('GET', '/api/connections')).body
+  assert.equal(connections.length, 1)
+  assert.ok(connections[0].lastUsedAt)
+  assert.equal((await owner.call('GET', '/api/connections')).body.connections.length, 0)
+  await owner.call('DELETE', `/api/connections/${connections[0].id}`)
+  assert.equal((await mcp(two.body.access_token, 'tools/list')).status, 200)
+  await ben.call('DELETE', `/api/connections/${connections[0].id}`)
+  assert.equal((await mcp(two.body.access_token, 'tools/list')).status, 401)
+  assert.equal((await app.refresh(two.body.refresh_token)).body.error, 'invalid_grant')
+})
+
+test('a connection cannot be stolen or sent to another address', async () => {
+  const app = await connect(ben)
+  const denied = new URL((await app.answer(false)).body.redirect)
+  assert.equal(denied.searchParams.get('error'), 'access_denied')
+  assert.equal(denied.searchParams.get('code'), null)
+
+  for (const change of [
+    { redirect_uri: 'https://evil.test/callback' },
+    { redirect_uri: 'http://localhost:41234/other' },
+    { client_id: 'unknown' },
+    { client_id: 'https://evil.test/client.json' },
+    { client_id: 'app.nonsense' },
+    { code_challenge: '' },
+    { code_challenge_method: 'plain' },
+    { resource: 'https://evil.test/mcp' },
+  ]) assert.equal((await app.answer(true, change)).status, 400, JSON.stringify(change))
+  for (const uri of ['javascript:alert(1)', 'javascript://x/%0aalert(1)', 'data:text/html,x', 'http://evil.test/cb', 'nonsense']) {
+    assert.equal((await visitor.call('POST', '/oauth/register', { redirect_uris: [uri] })).status, 400, uri)
+    const forged = 'app.' + Buffer.from(JSON.stringify({ client_name: 'x', redirect_uris: [uri] })).toString('base64url')
+    assert.equal((await app.answer(true, { client_id: forged, redirect_uri: uri })).status, 400, `forged ${uri}`)
+  }
+
+  assert.equal((await app.redeem(await app.allow(), { code_verifier: 'w'.repeat(50) })).body.error, 'invalid_grant')
+  assert.equal((await app.redeem(await app.allow(), { client_id: 'other' })).body.error, 'invalid_grant')
+  const code = await app.allow()
+  const tries = await Promise.all([app.redeem(code), app.redeem(code)])
+  assert.deepEqual(tries.map((t) => t.status).sort(), [200, 400])
+
+  // Links of installed apps work too
+  const editor = await connect(ben, 'cursor://anysphere.cursor-mcp/oauth/callback')
+  assert.ok((await editor.answer(true)).body.redirect.startsWith('cursor://anysphere.cursor-mcp/oauth/callback?code='))
+})
+
 test('a removed person is out at once, and can be invited again', async () => {
+  const app = await connect(ana)
+  const { access_token, refresh_token } = (await app.redeem(await app.allow())).body
+  assert.equal((await mcp(access_token, 'tools/list')).status, 200)
   const anaBoard = (await ana.call('POST', '/api/drawings', { title: "Ana's" })).body.id
   assert.equal((await owner.call('DELETE', `/api/org/members/${anaId}`)).status, 200)
   assert.equal((await ana.call('GET', '/api/drawings')).status, 401)
+  assert.equal((await mcp(access_token, 'tools/list')).status, 401)
+  assert.equal((await app.refresh(refresh_token)).status, 400)
   assert.ok((await ana.signIn('ana@acme.test')).status >= 400)
   assert.equal((await owner.call('GET', `/api/drawings/${anaBoard}`)).body.role, 'owner')
   await new Promise((r) => setTimeout(r, 10_500)) // sign-in allows 3 tries per 10 seconds

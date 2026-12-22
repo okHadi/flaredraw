@@ -23,12 +23,13 @@ function error(message: string) {
 }
 
 export function createMcpServer() {
-  const server = new McpServer({
-    name: 'FlareDraw',
-    version: '1.0.0',
-  })
-
-  return server
+  return new McpServer(
+    { name: 'boards', title: 'Boards', version: '1.0.0' },
+    {
+      instructions:
+        "Create and edit the user's Excalidraw boards. Call read_guide before drawing for the first time: it has the sizing rules that stop text from being cut off. Use create_diagram for a new board, and get_drawing then update_drawing to change one. Give the user the editUrl. Boards are private; make one public only when the user asks for a public link.",
+    },
+  )
 }
 
 /**
@@ -236,6 +237,7 @@ export function registerTools(server: McpServer, ctx: McpContext) {
     'read_guide',
     'IMPORTANT: Read this guide before creating any diagrams. Returns element sizing rules, font metrics, color palettes, layout patterns, and gotchas for generating well-formed Excalidraw elements.',
     {},
+    { readOnlyHint: true },
     async () => ({
       content: [{ type: 'text' as const, text: ELEMENT_GUIDE }],
     }),
@@ -248,22 +250,25 @@ export function registerTools(server: McpServer, ctx: McpContext) {
     {
       limit: z.number().optional().describe('Max drawings to return (default 50)'),
     },
+    { readOnlyHint: true },
     async ({ limit }) => text({ drawings: await listBoards(d1, ctx.userId, limit || 50) }),
   )
 
   // ─── get_drawing ───
   server.tool(
     'get_drawing',
-    'Get full drawing content (Excalidraw JSON) by ID',
+    'Get the elements of a drawing (Excalidraw JSON) by ID. Image files are left out.',
     {
       drawingId: z.string().describe('Drawing ID'),
     },
+    { readOnlyHint: true },
     async ({ drawingId }) => {
       const found = await getBoard(d1, drawingId, ctx.userId)
       const content = found && (await loadContent(d1, drawingId))
       if (!content) return notFound()
       const { id, title, elementCount, lastModified, createdAt } = found.drawing
-      return text({ drawing: { id, title, elementCount, lastModified, createdAt, role: found.role, content: visibleScene(JSON.parse(content.json)) } })
+      const { elements, appState } = visibleScene(JSON.parse(content.json))
+      return text({ drawing: { id, title, elementCount, lastModified, createdAt, role: found.role, editUrl: editUrl(id), content: { elements, appState } } })
     },
   )
 
@@ -276,6 +281,7 @@ export function registerTools(server: McpServer, ctx: McpContext) {
       elements: z.array(z.record(z.unknown())).optional().describe('Excalidraw elements array'),
       appState: z.record(z.unknown()).optional().describe('Excalidraw appState (viewBackgroundColor, etc.)'),
     },
+    { readOnlyHint: false, destructiveHint: false },
     async (input) => {
       const { id, title } = await createBoard(d1, ctx.userId, input)
       return text({ drawingId: id, title, editUrl: editUrl(id) })
@@ -292,6 +298,7 @@ export function registerTools(server: McpServer, ctx: McpContext) {
       elements: z.array(z.record(z.unknown())).optional().describe('New Excalidraw elements array (replaces all elements)'),
       appState: z.record(z.unknown()).optional().describe('New appState'),
     },
+    { readOnlyHint: false, destructiveHint: true },
     async ({ drawingId, title, elements, appState }) => {
       const found = await getBoard(d1, drawingId, ctx.userId, 'editor')
       if (!found) return notFound()
@@ -307,7 +314,7 @@ export function registerTools(server: McpServer, ctx: McpContext) {
       if (title !== undefined) {
         await drizzle(d1).update(drawings).set({ title: title.trim() || 'Untitled' }).where(eq(drawings.id, drawingId))
       }
-      return text({ updated: true, drawingId })
+      return text({ updated: true, drawingId, editUrl: editUrl(drawingId) })
     },
   )
 
@@ -318,6 +325,7 @@ export function registerTools(server: McpServer, ctx: McpContext) {
     {
       drawingId: z.string().describe('Drawing ID to delete'),
     },
+    { readOnlyHint: false, destructiveHint: true },
     async ({ drawingId }) => {
       const found = await getBoard(d1, drawingId, ctx.userId, 'owner')
       if (!found) return notFound()
@@ -333,6 +341,7 @@ export function registerTools(server: McpServer, ctx: McpContext) {
     {
       drawingId: z.string().describe('Drawing ID to share'),
     },
+    { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     async ({ drawingId }) => {
       const found = await getBoard(d1, drawingId, ctx.userId, 'owner')
       if (!found) return notFound()
@@ -351,6 +360,7 @@ export function registerTools(server: McpServer, ctx: McpContext) {
       public: z.boolean().optional().describe('Let anyone with the link view it without an account (default false). Only set this when the user asks for it.'),
       generatePng: z.boolean().optional().describe('Generate PNG via Browser Rendering (needs public, slower, default false)'),
     },
+    { readOnlyHint: false, destructiveHint: false },
     async ({ public: isPublic, generatePng: shouldGeneratePng, ...input }) => {
       const { id, title } = await createBoard(d1, ctx.userId, input)
       const result = { drawingId: id, title, editUrl: editUrl(id), public: !!isPublic }

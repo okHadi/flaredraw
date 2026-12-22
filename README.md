@@ -37,6 +37,12 @@ Excalidraw on Cloudflare. A self-hosted drawing and diagramming tool powered by 
 
 **Version history.** While a board is edited, a version is kept about every 10 minutes, and right before a save that removes a lot. Versions are gzipped and images are stored once per board. All versions stay for a day, then one per hour for a week, then one per day for 90 days. Versions with a name stay until the board is deleted.
 
+## Connect an AI app (MCP)
+
+Claude, Claude Code, ChatGPT, Codex, Cursor, VS Code, OpenCode and other MCP apps can draw and edit boards. The address is `https://<your-domain>/mcp`. The app opens your browser, you press **Allow**, and it is connected: no keys and no extra setup. The **Settings** page has a button or a command for each app, and a list where you can disconnect them.
+
+An app gets the access of the person who connected it, for boards only. The connection ends after 90 days without use, or when the person is removed from the team.
+
 ## Tests
 
 `pnpm test` builds the app and runs the API tests against a local Worker with an empty database.
