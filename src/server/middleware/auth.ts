@@ -56,6 +56,16 @@ export async function findTokenUser(c: Context<any>, rawToken: string): Promise<
 }
 
 /**
+ * The team member behind the session cookie. `cookies` must go into the answer: an active session is
+ * renewed once a day, and the browser signs the person out after 7 days if it never hears about that.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function findSessionUser(c: Context<any>): Promise<{ user: User | null; cookies: string[] }> {
+  const { headers, response } = await createAuth(c).api.getSession({ headers: c.req.raw.headers, returnHeaders: true })
+  return { user: response?.user ? await findMember(c.env.DB, response.user.id) : null, cookies: headers.getSetCookie() }
+}
+
+/**
  * Dual-auth middleware: supports an API token OR the session cookie.
  * Tokens of connected AI apps work only on /mcp (modules/mcp/routes.ts).
  * Sets c.var.user and c.var.authMethod on success.
@@ -76,16 +86,15 @@ export function authMiddleware({ optional = false } = {}) {
     }
 
     // Fall back to session cookie
-    const auth = createAuth(c)
-    const session = await auth.api.getSession({ headers: c.req.raw.headers })
-    const user = session?.user ? await findMember(c.env.DB, session.user.id) : null
+    const { user, cookies } = await findSessionUser(c)
     if (!user && !optional) {
       return c.json({ error: 'Unauthorized' }, 401)
     }
 
     c.set('user', user)
     c.set('authMethod', 'session' as AuthMethod)
-    return next()
+    await next()
+    for (const cookie of cookies) c.header('Set-Cookie', cookie, { append: true })
   }
 }
 
@@ -97,15 +106,14 @@ export function authMiddleware({ optional = false } = {}) {
 export function sessionOnlyMiddleware() {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return async (c: Context<any>, next: Next) => {
-    const auth = createAuth(c)
-    const session = await auth.api.getSession({ headers: c.req.raw.headers })
-    const user = session?.user ? await findMember(c.env.DB, session.user.id) : null
+    const { user, cookies } = await findSessionUser(c)
     if (!user) {
       return c.json({ error: 'Unauthorized — session required' }, 401)
     }
 
     c.set('user', user)
     c.set('authMethod', 'session' as AuthMethod)
-    return next()
+    await next()
+    for (const cookie of cookies) c.header('Set-Cookie', cookie, { append: true })
   }
 }

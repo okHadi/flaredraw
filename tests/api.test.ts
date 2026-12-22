@@ -48,6 +48,20 @@ test('nobody can sign up without an invite', async () => {
   assert.equal((await visitor.call('GET', '/api/org')).status, 401)
 })
 
+test('the sign-in page knows who is signed in, and an active session is renewed in the browser too', async () => {
+  const signedIn = async (who: ApiClient) => (await who.call('GET', '/api/join/status')).body.signedIn
+  assert.equal(await signedIn(visitor), false)
+  assert.equal(await signedIn(owner), true)
+  for (const path of ['/api/drawings', '/api/org', '/api/join/status']) {
+    assert.equal((await owner.call('GET', path)).headers.get('Set-Cookie'), null)
+    const inFiveDays = new Date(Date.now() + 5 * 86_400_000).toISOString()
+    execFileSync('npx', ['wrangler', 'd1', 'execute', 'boards-db', '--local', '--persist-to', state, '--command', `UPDATE session SET expiresAt = '${inFiveDays}'`])
+    const renewed = (await owner.call('GET', path)).headers.get('Set-Cookie') ?? ''
+    assert.ok(Number(renewed.match(/Max-Age=(\d+)/)?.[1]) > 6.9 * 86_400, `${path}: ${renewed}`)
+  }
+  assert.equal(await signedIn(owner), true)
+})
+
 test('people join with a link that works once', async () => {
   assert.equal((await owner.call('POST', '/api/org/invites', { email: 'x@other.test' })).status, 400)
   await join_(ana, 'ana@acme.test', 'Ana')

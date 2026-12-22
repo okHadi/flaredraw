@@ -117,7 +117,7 @@ export const api = {
     getContent: async (shareId: string) => withImages(`/shares/${shareId}`, await fetchAPI<DrawingContent>(`/shares/${shareId}`)),
   },
   join: {
-    status: () => fetchAPI<{ needsSetup: boolean }>('/join/status'),
+    status: () => fetchAPI<{ needsSetup: boolean; signedIn: boolean }>('/join/status'),
     setup: (input: { orgName: string; name: string; email: string; password: string }) => fetchAPI<{ email: string }>('/join/setup', 'POST', input),
     getInvite: (token: string) => fetchAPI<{ email: string; inviterName: string; orgName: string }>(`/join/invites/${token}`),
     acceptInvite: (token: string, input: { name: string; password: string }) => fetchAPI<{ email: string }>(`/join/invites/${token}`, 'POST', input),

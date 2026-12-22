@@ -1,4 +1,4 @@
-import { Routes, Route, Navigate } from 'react-router-dom'
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { useSession } from '@/client/lib/auth'
 import { DrawingPage } from './pages/DrawingPage'
 import { DashboardPage } from './pages/DashboardPage'
@@ -13,11 +13,12 @@ import { FullPageMessage } from './components/FullPageMessage'
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { data: session, isPending } = useSession()
+  const { pathname, search } = useLocation()
 
   if (isPending) return <FullPageMessage>Loading...</FullPageMessage>
 
   if (!session) {
-    return <Navigate to="/login" replace />
+    return <Navigate to={`/login?next=${encodeURIComponent(pathname + search)}`} replace />
   }
 
   return <>{children}</>

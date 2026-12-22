@@ -2,7 +2,7 @@ import { Hono, type Context } from 'hono'
 import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/d1'
 import { invites, organization, users, type OrgRole } from '../../db/schema'
-import { hashToken } from '../../middleware/auth'
+import { findSessionUser, hashToken } from '../../middleware/auth'
 import type { Bindings } from '../../types'
 import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, hashPassword } from '../auth/password'
 import { emailError, normalizeEmail } from './email'
@@ -41,9 +41,12 @@ async function accountStatements(c: Context<{ Bindings: Bindings }>, input: Acco
   ]
 }
 
+/** What the sign-in page needs to know before it shows a form. */
 joinRoutes.get('/status', async (c) => {
   const [org] = await drizzle(c.env.DB).select({ name: organization.name }).from(organization).limit(1)
-  return c.json({ needsSetup: !org })
+  const { user, cookies } = await findSessionUser(c)
+  for (const cookie of cookies) c.header('Set-Cookie', cookie, { append: true })
+  return c.json({ needsSetup: !org, signedIn: !!user })
 })
 
 joinRoutes.post('/setup', async (c) => {

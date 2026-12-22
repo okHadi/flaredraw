@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Navigate, useSearchParams } from 'react-router-dom'
 import { AccountForm, signInAndGo } from '@/client/components/AccountForm'
+import { FullPageMessage } from '@/client/components/FullPageMessage'
 import { api } from '@/client/lib/api-client'
 
 /** Only paths on this site, so a crafted link cannot send people elsewhere after they sign in. */
@@ -12,13 +13,28 @@ function safePath(next: string | null) {
 
 export function LoginPage() {
   const [params] = useSearchParams()
-  const [needsSetup, setNeedsSetup] = useState(false)
+  const next = safePath(params.get('next'))
+  const [page, setPage] = useState<'loading' | 'setup' | 'form'>('loading')
 
+  // Somebody who is signed in already goes straight on. Checked again when they come back to this
+  // tab, because they may have signed in in another one.
   useEffect(() => {
-    api.join.status().then((s) => setNeedsSetup(s.needsSetup), () => {})
-  }, [])
+    const check = () =>
+      api.join.status().then(
+        ({ needsSetup, signedIn }) => {
+          if (signedIn) window.location.replace(next) // a full page load, like after signing in
+          else setPage(needsSetup ? 'setup' : 'form')
+        },
+        () => setPage('form'),
+      )
+    const onVisible = () => void (document.hidden || check())
+    void check()
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [next])
 
-  if (needsSetup) return <Navigate to="/setup" replace />
+  if (page === 'loading') return <FullPageMessage>Loading...</FullPageMessage>
+  if (page === 'setup') return <Navigate to="/setup" replace />
   return (
     <AccountForm
       title="Boards"
@@ -29,7 +45,7 @@ export function LoginPage() {
       ]}
       submitLabel="Sign in"
       busyLabel="Signing in..."
-      onSubmit={(v) => signInAndGo(v.email, v.password, safePath(params.get('next')))}
+      onSubmit={(v) => signInAndGo(v.email, v.password, next)}
     />
   )
 }
