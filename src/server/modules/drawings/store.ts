@@ -4,18 +4,16 @@ import { nanoid } from 'nanoid'
 import { drawingMembers, drawings, shares, users } from '../../db/schema'
 import type { Drawing } from './access'
 import { loadVersion, recordSave } from './history'
+import { takeImages } from './images'
 import { countElements, makeScene, replaceScene, type Scene } from './scene'
-
-const PUT_BLOB =
-  "INSERT INTO blobs (key, data, content_type, updated_at) VALUES (?, ?, 'application/json', datetime('now')) ON CONFLICT(key) DO NOTHING"
 
 export class BoardTooLargeError extends Error {}
 
-function encodeScene(json: string): Uint8Array {
-  const bytes = new TextEncoder().encode(json)
-  // D1 caps a row at 2,000,000 bytes, and the key and dates need some of that.
-  if (bytes.byteLength > 1_990_000) throw new BoardTooLargeError('This board is over the 2 MB limit. Remove or shrink some images.')
-  return bytes
+/** Size of a board with its images. D1 caps a row at 2,000,000 bytes, and the key and dates need some of that. */
+export function checkSize(content: string, imageBytes = 0): number {
+  const size = Buffer.byteLength(content) + imageBytes
+  if (size > 1_990_000) throw new BoardTooLargeError('This board is over the 2 MB limit. Remove or shrink some images.')
+  return size
 }
 
 // ─── Boards ───
@@ -27,17 +25,21 @@ export async function createBoard(
 ) {
   const id = nanoid(12)
   const r2Key = `drawings/${userId}/${id}.excalidraw`
-  const scene = makeScene(input)
+  const { scene, statements, bytes } = await takeImages(d1, id, makeScene(input))
   const title = input.title?.trim() || 'Untitled'
   const db = drizzle(d1)
-  const bytes = encodeScene(JSON.stringify(scene))
-  await d1.prepare(PUT_BLOB).bind(r2Key, bytes).run()
+  const json = JSON.stringify(scene)
+  const size = checkSize(json, bytes)
+  await d1.batch([
+    ...statements,
+    d1.prepare("INSERT INTO blobs (key, data, content_type, updated_at) VALUES (?, CAST(? AS BLOB), 'application/json', datetime('now'))").bind(r2Key, json),
+  ])
   await db.insert(drawings).values({
     id,
     userId,
     title,
     r2Key,
-    size: bytes.byteLength,
+    size,
     elementCount: countElements(scene.elements),
     lastModified: new Date().toISOString(),
     updatedBy: userId,
@@ -111,30 +113,34 @@ export async function loadContent(d1: D1Database, drawingId: string): Promise<{ 
 export async function saveContent(
   d1: D1Database,
   drawing: Drawing,
-  input: { json: string; scene: Scene; baseRev: number; userId: string },
-): Promise<{ rev: number; elementCount: number; size: number; lastModified: string } | null> {
-  const { json, scene, baseRev, userId } = input
+  input: { scene: Scene; baseRev: number; userId: string },
+): Promise<{ rev: number; elementCount: number; size: number; lastModified: string; missingImages?: string[] } | null> {
+  const { baseRev, userId } = input
   if (drawing.rev !== baseRev) return null
-  const bytes = encodeScene(json)
+  const { scene, statements, bytes, missing } = await takeImages(d1, drawing.id, input.scene)
+  const json = JSON.stringify(scene)
+  const size = checkSize(json, bytes)
   const elementCount = countElements(scene.elements)
   const lastModified = new Date().toISOString()
   const history = await recordSave(d1, drawing, { scene, userId, createdAt: lastModified })
 
   const results = await d1.batch([
+    ...statements,
     ...history.statements,
     d1
       .prepare(
-        "INSERT INTO blobs (key, data, content_type, updated_at) SELECT r2_key, ?1, 'application/json', datetime('now') FROM drawings WHERE id = ?2 AND rev = ?3 " +
+        "INSERT INTO blobs (key, data, content_type, updated_at) SELECT r2_key, CAST(?1 AS BLOB), 'application/json', datetime('now') FROM drawings WHERE id = ?2 AND rev = ?3 " +
           'ON CONFLICT(key) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at',
       )
-      .bind(bytes, drawing.id, baseRev),
+      .bind(json, drawing.id, baseRev),
     d1
       .prepare(
         'UPDATE drawings SET rev = rev + 1, element_count = ?1, last_modified = ?2, updated_by = ?3, size = ?6, saves_since_full = ?7 WHERE id = ?4 AND rev = ?5',
       )
-      .bind(elementCount, lastModified, userId, drawing.id, baseRev, bytes.byteLength, history.savesSinceFull),
+      .bind(elementCount, lastModified, userId, drawing.id, baseRev, size, history.savesSinceFull),
   ])
-  return results.at(-1)!.meta.changes ? { rev: baseRev + 1, elementCount, size: bytes.byteLength, lastModified } : null
+  if (!results.at(-1)!.meta.changes) return null
+  return { rev: baseRev + 1, elementCount, size, lastModified, ...(missing.length ? { missingImages: missing } : {}) }
 }
 
 /** Overwrite the whole board (API, MCP, restore) in a way that open tabs accept. */
@@ -145,7 +151,7 @@ export async function replaceContent(d1: D1Database, drawingId: string, userId: 
     if (!drawing || !content) return null
     const current = makeScene(JSON.parse(content.json))
     const next = replaceScene(current, change(current))
-    const saved = await saveContent(d1, drawing, { json: JSON.stringify(next), scene: next, baseRev: content.rev, userId })
+    const saved = await saveContent(d1, drawing, { scene: next, baseRev: content.rev, userId })
     if (saved) return saved
   }
   return null

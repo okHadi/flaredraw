@@ -1,7 +1,7 @@
 # FlareDraw
 
 > **This fork** runs on the Cloudflare **free plan**:
-> - Drawings are stored in **D1** (`src/server/storage.ts`), so no R2 bucket or card is needed. One drawing can be up to 2 MB.
+> - Drawings are stored in **D1** (`src/server/storage.ts`), so no R2 bucket or card is needed. One drawing can be up to 2 MB, images included.
 > - Login is **email and password** (no Google Cloud setup). Passwords use PBKDF2 through WebCrypto, which fits the free plan's CPU limit.
 > - It has a **team**: one organization per deployment, invite links, boards shared by role, comments and version history (see [Team features](#team-features)).
 >

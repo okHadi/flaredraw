@@ -4,6 +4,7 @@ import { drizzle } from 'drizzle-orm/d1'
 import { drawings, shares } from '../../db/schema'
 import type { MaybeAuthedEnv } from '../../types'
 import { getBoard } from '../drawings/access'
+import { loadImage } from '../drawings/images'
 import { visibleScene } from '../drawings/scene'
 import { loadContent, setPublic } from '../drawings/store'
 import { generatePng } from '../export/png'
@@ -41,6 +42,11 @@ shareRoutes.get('/:shareId', async (c) => {
   )
   c.header('Cache-Control', 'no-store')
   return c.json(visibleScene(JSON.parse(content.json)))
+})
+
+shareRoutes.get('/:shareId/files/:fileId', async (c) => {
+  const share = await publicShare(c.env.DB, c.req.param('shareId'))
+  return share ? loadImage(c.env.DB, share.drawingId, c.req.param('fileId')) : c.json({ error: 'This link is turned off or does not exist.' }, 404)
 })
 
 // Get PNG for a shared drawing (no sign-in needed)

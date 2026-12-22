@@ -18,7 +18,7 @@ const freePort = () =>
 const PORT = await freePort()
 
 export type Reply = { status: number; body: any; headers: Headers }
-export type Client = { call: (method: string, path: string, body?: unknown, headers?: Record<string, string>) => Promise<Reply>; signIn: (email: string) => Promise<Reply> }
+export type Client = { call: (method: string, path: string, body?: unknown, headers?: Record<string, string>, raw?: string) => Promise<Reply>; signIn: (email: string) => Promise<Reply> }
 
 export function startWorker(vars: string[] = []) {
   const BASE = `http://localhost:${PORT}`
@@ -57,18 +57,23 @@ export function startWorker(vars: string[] = []) {
 
   class Client {
     cookie = ''
-    async call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Reply> {
+    async call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}, raw?: string): Promise<Reply> {
       const res = await fetch(BASE + path, {
         method,
         headers: { 'Content-Type': 'application/json', Origin: BASE, Cookie: this.cookie, ...headers },
-        body: body === undefined ? undefined : JSON.stringify(body),
+        body: raw ?? (body === undefined ? undefined : JSON.stringify(body)),
         signal: AbortSignal.timeout(10_000),
       }).catch((err) => {
         throw new Error(`${method} ${path}: ${err}\n${log.slice(-3000)}`)
       })
       const cookies = res.headers.getSetCookie()
       if (cookies.length) this.cookie = cookies.map((c) => c.split(';')[0]).join('; ')
-      return { status: res.status, body: await res.json().catch(() => null), headers: res.headers }
+      const text = await res.text()
+      let parsed: unknown = text
+      try {
+        parsed = JSON.parse(text)
+      } catch {} // an image, or the website page
+      return { status: res.status, body: parsed, headers: res.headers }
     }
     signIn = (email: string) => this.call('POST', '/api/auth/sign-in/email', { email, password: PASSWORD })
   }

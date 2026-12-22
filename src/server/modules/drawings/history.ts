@@ -5,8 +5,7 @@
  *   box is about 500 bytes.
  * - Every 50 saves, and for a named version, the whole board is kept too (`drawing_versions` plus a
  *   gzipped blob). To open revision N, take the last full copy up to N and apply the saves after it.
- * - Images are stored once per board under files/<board>/<fileId>, because an Excalidraw fileId is a
- *   hash of the image and never changes.
+ * - Images are stored apart (./images.ts). A version only knows their ids.
  * - Nothing expires by age. trimHistory() removes the oldest details when the database gets too big.
  */
 import { and, eq } from 'drizzle-orm'
@@ -14,6 +13,7 @@ import { drizzle } from 'drizzle-orm/d1'
 import { nanoid } from 'nanoid'
 import { drawingVersions } from '../../db/schema'
 import type { Drawing } from './access'
+import { imageIds, takeImages } from './images'
 import { applyDelta, countElements, makeDelta, makeScene, type Delta, type ElementState, type Scene } from './scene'
 
 const FULL_COPY_EVERY = 50
@@ -36,27 +36,6 @@ async function readJson(data: BlobData): Promise<unknown> {
   return JSON.parse(new TextDecoder().decode(bytes))
 }
 
-// ─── Images ───
-
-/** Images that shown elements use and that are part of the scene. */
-const usedFiles = (scene: Scene) =>
-  [...new Set(scene.elements.flatMap((el) => (!el.isDeleted && el.fileId ? [el.fileId] : [])))].filter((id) => scene.files?.[id])
-
-/** Stored as the image itself: a quarter smaller than the base64 text Excalidraw uses. */
-function putFile(d1: D1Database, drawingId: string, fileId: string, file: unknown) {
-  const url = (file as { dataURL?: unknown }).dataURL
-  const [head, type] = (typeof url === 'string' && url.slice(0, 100).match(/^data:([\w.+/-]+);base64,/)) || []
-  const [data, contentType] = type ? [Buffer.from((url as string).slice(head!.length), 'base64'), type] : [new TextEncoder().encode(JSON.stringify(file)), 'application/json']
-  return d1
-    .prepare("INSERT INTO blobs (key, data, content_type, updated_at) VALUES (?, ?, ?, datetime('now')) ON CONFLICT(key) DO NOTHING")
-    .bind(`files/${drawingId}/${fileId}`, data, contentType)
-}
-
-function readFile(id: string, data: BlobData, contentType: string): unknown {
-  if (contentType === 'application/json') return JSON.parse(new TextDecoder().decode(toBytes(data)))
-  return { id, mimeType: contentType, dataURL: `data:${contentType};base64,${Buffer.from(toBytes(data)).toString('base64')}`, created: Date.now() }
-}
-
 // ─── Writing ───
 
 /** Rows for a full copy. They are written only while the board is still at `rev`. */
@@ -71,7 +50,7 @@ async function fullCopy(d1: D1Database, input: { drawingId: string; ifRev: numbe
         'INSERT INTO drawing_versions (id, drawing_id, rev, name, author_id, element_count, blob_key, created_at, files) ' +
           'SELECT ?1, id, ?2, ?3, ?4, ?5, ?6, ?7, ?8 FROM drawings WHERE id = ?9 AND rev = ?10 ON CONFLICT(drawing_id, rev) DO NOTHING',
       )
-      .bind(id, rev, name, authorId, countElements(scene.elements), `versions/${drawingId}/${id}`, createdAt, JSON.stringify(usedFiles(scene)), drawingId, ifRev),
+      .bind(id, rev, name, authorId, countElements(scene.elements), `versions/${drawingId}/${id}`, createdAt, JSON.stringify(imageIds(scene.elements)), drawingId, ifRev),
     d1
       .prepare("INSERT INTO blobs (key, data, content_type, updated_at) SELECT blob_key, ?, 'application/gzip', datetime('now') FROM drawing_versions WHERE id = ?")
       .bind(body, id),
@@ -96,7 +75,8 @@ export async function keepCurrent(d1: D1Database, drawingId: string, name: strin
     const scene = makeScene(JSON.parse(row.json))
     const createdAt = row.last_modified ?? new Date().toISOString()
     const results = await d1.batch([
-      ...usedFiles(scene).map((id) => putFile(d1, drawingId, id, scene.files[id])),
+      // Boards saved before images were stored apart still have them inside.
+      ...(await takeImages(d1, drawingId, scene)).statements,
       ...(await fullCopy(d1, { drawingId, ifRev: rev, rev, scene, name, authorId: row.updated_by, createdAt })),
       d1.prepare('UPDATE drawings SET saves_since_full = 0 WHERE id = ? AND rev = ?').bind(drawingId, rev),
     ])
@@ -111,31 +91,27 @@ export async function recordSave(d1: D1Database, drawing: Drawing, input: { scen
   const { id: drawingId, rev: ifRev } = drawing
   if (drawing.savesSinceFull === null) await keepCurrent(d1, drawingId)
 
-  // The database reads the old board, because taking 2 MB apart here would cost too much CPU time.
-  const old = 'FROM drawings d JOIN blobs b ON b.key = d.r2_key, json_each(CAST(b.data AS TEXT), ?) e WHERE d.id = ? AND d.rev = ?'
-  const [elements, files] = await d1.batch<Record<string, unknown>>([
-    d1
-      .prepare(
-        "SELECT json_extract(e.value, '$.id') AS id, json_extract(e.value, '$.version') AS version, json_extract(e.value, '$.versionNonce') AS nonce " +
-          `${old} AND json_extract(e.value, '$.isDeleted') IS NOT 1 ORDER BY e.key`,
-      )
-      .bind('$.elements', drawingId, ifRev),
-    d1.prepare(`SELECT e.key AS id ${old}`).bind('$.files', drawingId, ifRev),
-  ])
-  const known = new Set(files.results.map((f) => f.id))
-  const added = usedFiles(scene).filter((id) => !known.has(id))
+  // The database reads the old board, because reading a big one here would cost too much CPU time.
+  const { results } = await d1
+    .prepare(
+      "SELECT json_extract(e.value, '$.id') AS id, json_extract(e.value, '$.version') AS version, json_extract(e.value, '$.versionNonce') AS nonce " +
+        "FROM drawings d JOIN blobs b ON b.key = d.r2_key, json_each(CAST(b.data AS TEXT), '$.elements') e " +
+        "WHERE d.id = ? AND d.rev = ? AND json_extract(e.value, '$.isDeleted') IS NOT 1 ORDER BY e.key",
+    )
+    .bind(drawingId, ifRev)
+    .all<ElementState>()
+  const delta = makeDelta(results, scene)
   const full = (drawing.savesSinceFull ?? 0) + 1 >= FULL_COPY_EVERY
   const rev = ifRev + 1
 
   return {
     savesSinceFull: full ? 0 : (drawing.savesSinceFull ?? 0) + 1,
     statements: [
-      ...added.map((id) => putFile(d1, drawingId, id, scene.files[id])),
       d1
         .prepare(
           'INSERT INTO drawing_saves (drawing_id, rev, author_id, element_count, files, data, created_at) SELECT id, ?, ?, ?, ?, ?, ? FROM drawings WHERE id = ? AND rev = ?',
         )
-        .bind(rev, userId, countElements(scene.elements), JSON.stringify(added), await gzip(makeDelta(elements.results as ElementState[], scene)), createdAt, drawingId, ifRev),
+        .bind(rev, userId, countElements(scene.elements), JSON.stringify(imageIds(delta.set)), await gzip(delta), createdAt, drawingId, ifRev),
       ...(full ? await fullCopy(d1, { drawingId, ifRev, rev, scene, name: null, authorId: userId, createdAt }) : []),
     ],
   }
@@ -183,18 +159,6 @@ export async function loadVersion(d1: D1Database, drawingId: string, rev: number
     for (const save of results) scene = applyDelta(scene, (await readJson(save.data)) as Delta)
   }
 
-  const prefix = `files/${drawingId}/`
-  const missing = [...new Set(scene.elements.map((el) => el.fileId).filter((id): id is string => !!id && !scene.files[id]))]
-  if (missing.length) {
-    const { results } = await d1
-      .prepare('SELECT key, data, content_type FROM blobs WHERE key IN (SELECT value FROM json_each(?))')
-      .bind(JSON.stringify(missing.map((id) => prefix + id)))
-      .all<{ key: string; data: BlobData; content_type: string }>()
-    for (const file of results) {
-      const id = file.key.slice(prefix.length)
-      scene.files[id] = readFile(id, file.data, file.content_type)
-    }
-  }
   return scene
 }
 
@@ -231,10 +195,13 @@ export async function trimHistory(d1: D1Database, limit: number): Promise<{ size
       ])
       if (!removed.meta.changes) break
     }
-    // Images that no save and no full copy needs any more
+    // Images that no save and no full copy needs any more. A new one may belong to a save that is
+    // still on its way, and a board without a full copy is not in the history yet.
     await d1
       .prepare(
-        `DELETE FROM blobs WHERE key >= 'files/' AND key < 'files0' AND key NOT IN (
+        `DELETE FROM blobs WHERE key >= 'files/' AND key < 'files0' AND updated_at < datetime('now', '-1 day')
+           AND substr(key, 7, instr(substr(key, 7), '/') - 1) NOT IN (SELECT id FROM drawings WHERE saves_since_full IS NULL)
+           AND key NOT IN (
            SELECT 'files/' || v.drawing_id || '/' || f.value FROM drawing_versions v, json_each(v.files) f
            UNION SELECT 'files/' || s.drawing_id || '/' || f.value FROM drawing_saves s, json_each(s.files) f)`,
       )

@@ -157,13 +157,39 @@ test('a deleted board can be brought back from history, with its images', async 
   assert.deepEqual([versions[0].elementCount, versions[0].isCurrent, versions[1].elementCount], [0, true, 21])
 
   const old = (await owner.call('GET', `${path}/versions/${versions[1].rev}`)).body
-  assert.equal(old.files.img.dataURL, image.dataURL)
-  assert.equal(old.files.img.mimeType, 'image/png')
+  assert.equal(old.elements.find((e: any) => e.id === 'pic').fileId, 'img')
   assert.equal((await owner.call('POST', `${path}/versions/${versions[1].rev}/restore`)).status, 200)
   const now = (await owner.call('GET', `${path}/content`)).body
   assert.equal(now.elements.filter((e: any) => !e.isDeleted).length, 21)
   assert.ok(now.elements.find((e: any) => e.id === 'r0').version > 6, 'open tabs must accept the restored element')
-  assert.equal(now.files.img.dataURL, image.dataURL)
+  assert.equal((await owner.call('GET', `${path}/files/img`)).body, image.dataURL)
+})
+
+test('images are stored apart, once, and follow the access of the board', async () => {
+  const { id } = (await owner.call('POST', '/api/drawings', {})).body
+  const path = `/api/drawings/${id}`
+  const pic = rect('pic', 1, { type: 'image', fileId: 'f1' })
+  const early = await owner.call('PUT', `${path}/content?baseRev=0`, scene([pic]))
+  assert.deepEqual(early.body.missingImages, ['f1'])
+  assert.equal((await owner.call('GET', `${path}/files/f1`)).status, 404)
+
+  const url = 'data:image/png;base64,AAAA'
+  const put = (who: ApiClient, body: string) => who.call('PUT', `${path}/files/f1`, undefined, { 'Content-Type': 'text/plain' }, body)
+  assert.equal((await put(owner, 'no image')).status, 400)
+  assert.equal((await put(owner, 'data:' + 'A'.repeat(2_000_000))).status, 413)
+  assert.equal((await put(new Client(), url)).status, 401)
+  assert.equal((await put(owner, url)).status, 200)
+  const saved = await owner.call('PUT', `${path}/content?baseRev=1`, scene([{ ...pic, version: 2 }]))
+  assert.equal(saved.body.missingImages, undefined)
+  assert.ok(saved.body.size > early.body.size)
+
+  const stranger = new Client()
+  assert.equal((await stranger.call('GET', `${path}/files/f1`)).status, 401)
+  const { shareId } = (await owner.call('PATCH', `${path}/access`, { isPublic: true })).body
+  assert.equal((await stranger.call('GET', `/api/shares/${shareId}/files/f1`)).body, url)
+  await owner.call('PATCH', `${path}/access`, { isPublic: false })
+  assert.equal((await stranger.call('GET', `/api/shares/${shareId}/files/f1`)).status, 404)
+  await owner.call('DELETE', path)
 })
 
 test('the size is known, and a deleted image frees its space', async () => {
@@ -174,11 +200,11 @@ test('the size is known, and a deleted image frees its space', async () => {
     assert.equal((await owner.call('GET', `${path}/state`)).body.size, listed)
     return listed
   }
-  const files = { img: { id: 'img', dataURL: 'A'.repeat(900_000) } }
+  const files = { img: { id: 'img', dataURL: 'data:' + 'A'.repeat(900_000) } }
   const saved = await owner.call('PUT', `${path}/content?baseRev=0`, scene([rect('pic', 1, { fileId: 'img' })], { files }))
   assert.equal(saved.body.size, await size())
   assert.ok(saved.body.size > 900_000 && saved.body.size < 901_000)
-  const tooBig = await owner.call('PUT', `${path}/content?baseRev=1`, scene([rect('pic', 1, { fileId: 'img' })], { files: { img: 'A'.repeat(2_000_000) } }))
+  const tooBig = await owner.call('PUT', `${path}/content?baseRev=1`, scene([rect('pic', 1, { fileId: 'img2' })], { files: { img2: { dataURL: 'data:' + 'A'.repeat(1_995_000) } } }))
   assert.equal(tooBig.status, 413)
   await owner.call('PUT', `${path}/content`, scene([rect('small')], { files }))
   assert.ok((await size()) < 1000)

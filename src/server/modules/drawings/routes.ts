@@ -6,9 +6,11 @@ import { comments, drawingMembers, drawings, members, organization, users } from
 import type { MaybeAuthedEnv, User } from '../../types'
 import { atLeast, getBoard, isShareRole, type BoardRole } from './access'
 import { keepCurrent, listVersions, loadVersion } from './history'
+import { isDataUrl, loadImage, putImage } from './images'
 import { visibleScene, type Scene } from './scene'
 import {
   BoardTooLargeError,
+  checkSize,
   createBoard,
   deleteBoard,
   listBoards,
@@ -122,8 +124,7 @@ drawingRoutes.get('/:id/content', async (c) => {
 drawingRoutes.put('/:id/content', async (c) => {
   const found = await board(c, 'editor')
   if (!found || !found.user) return denied(c)
-  const body = await c.req.text()
-  const scene = JSON.parse(body) as Partial<Scene>
+  const scene = await c.req.json<Partial<Scene>>()
   if (!Array.isArray(scene?.elements)) return c.json({ error: 'The content needs an "elements" list.' }, 400)
 
   const base = c.req.query('baseRev')
@@ -137,11 +138,27 @@ drawingRoutes.put('/:id/content', async (c) => {
     return saved ? c.json({ saved: true, ...saved }) : c.json({ error: 'The board is being edited right now. Try again.' }, 409)
   }
 
-  const saved = await saveContent(c.env.DB, found.drawing, { json: body, scene: scene as Scene, baseRev: Number(base), userId: found.user.id })
+  const saved = await saveContent(c.env.DB, found.drawing, { scene: scene as Scene, baseRev: Number(base), userId: found.user.id })
   if (saved) return c.json({ saved: true, ...saved })
   const latest = await loadContent(c.env.DB, found.drawing.id)
   if (!latest) return denied(c)
   return json(latest.json, 409, { 'X-Board-Rev': String(latest.rev) })
+})
+
+/** Images are apart from the content, as data URL text. An image never changes, so browsers keep it. */
+drawingRoutes.get('/:id/files/:fileId', async (c) => {
+  const found = await board(c, 'viewer')
+  return found ? loadImage(c.env.DB, found.drawing.id, c.req.param('fileId')) : denied(c)
+})
+
+drawingRoutes.put('/:id/files/:fileId', async (c) => {
+  const found = await board(c, 'editor')
+  if (!found) return denied(c)
+  const url = await c.req.text()
+  if (!isDataUrl(url)) return c.json({ error: 'Send the image as a data URL.' }, 400)
+  checkSize(url)
+  await putImage(c.env.DB, found.drawing.id, c.req.param('fileId'), url).run()
+  return c.json({ stored: true })
 })
 
 // ─── Sharing (owner only) ───

@@ -28,7 +28,7 @@ const formatTime = (value: string) => new Date(value).toLocaleTimeString(undefin
 function describeCount(version: BoardVersion, before: BoardVersion | undefined) {
   if (version.elementCount === null) return null
   const diff = before?.rev === version.rev - 1 && before.elementCount !== null ? version.elementCount - before.elementCount : 0
-  return `${version.elementCount} elements${diff ? `, ${Math.abs(diff)} ${diff > 0 ? 'added' : 'removed'}` : ''}`
+  return `${version.elementCount} ${version.elementCount === 1 ? 'element' : 'elements'}${diff ? `, ${Math.abs(diff)} ${diff > 0 ? 'added' : 'removed'}` : ''}`
 }
 
 const row =

@@ -26,17 +26,19 @@ test('a full database loses the oldest details first, and keeps what matters', a
   const revs = async () => (await me.call('GET', `${path}/versions`)).body.versions.map((v: any) => v.rev)
   assert.equal((await revs()).length, 120)
 
+  // An image is only removed when it is older than a day
+  const sql = (command: string) => JSON.parse(execFileSync('npx', ['wrangler', 'd1', 'execute', 'boards-db', '--local', '--persist-to', worker.state, '--json', '--command', command]).toString())[0].results
+  sql("UPDATE blobs SET updated_at = '2020-01-01 00:00:00'")
   assert.equal(await (await fetch(`${worker.BASE}/cdn-cgi/handler/scheduled`)).text(), 'ok')
   // Full copies were made at 30 (named), 80, and the saves since then are kept
   assert.deepEqual(await revs(), [...Array.from({ length: 40 }, (_, i) => 120 - i), 80, 30])
   for (const rev of await revs()) {
     const { body } = await me.call('GET', `${path}/versions/${rev}`)
     assert.equal(body.elements[0].x, rev - 1, `revision ${rev}`)
-    if (rev > 116) assert.equal(body.files.late.dataURL, 'data:image/png;base64,AAAA')
+    if (rev > 116) assert.equal(body.elements[0].fileId, 'late')
   }
   assert.equal((await me.call('GET', `${path}/versions/50`)).status, 404)
-  const out = execFileSync('npx', ['wrangler', 'd1', 'execute', 'boards-db', '--local', '--persist-to', worker.state, '--json', '--command', "SELECT key FROM blobs WHERE key LIKE 'files/%'"])
-  assert.deepEqual(JSON.parse(out.toString())[0].results.map((r: any) => r.key), [`files/${id}/late`])
+  assert.deepEqual(sql("SELECT key FROM blobs WHERE key LIKE 'files/%'").map((r: any) => r.key), [`files/${id}/late`])
 
   // The board keeps working afterwards
   await save(120)

@@ -30,6 +30,7 @@ pnpm db:migrate:remote # Apply migrations to production D1
 - **Access**: every board route must go through `getBoard()` in `modules/drawings/access.ts`. It is the only place that decides roles. Boards are private by default; never make one public unless the caller asked for it.
 - **Saving**: never overwrite content directly. The editor saves with `?baseRev=N` (409 on conflict, then it merges). Everything else (API, MCP, restore) uses `replaceContent()`, which raises element versions so open tabs accept the change instead of undoing it.
 - **History**: `modules/drawings/history.ts`. Every save adds a `drawing_saves` row in the same transaction, so content must only be written through `saveContent()`; a skipped revision breaks the chain up to the next full copy.
+- **Images**: `modules/drawings/images.ts`. Stored once per board as `files/<board>/<fileId>`, never inside the saved content. The web client uploads and loads them in `lib/api-client.ts`. Bind and read large values as text: the D1 driver turns binary into a list of numbers, which goes over the free plan's CPU limit
 - Content sent to viewers goes through `visibleScene()`, because saved boards keep deleted elements for a day.
 - Migrations after 0002 are written by hand (`drizzle/*.sql` + `meta/_journal.json`), so do not trust a `db:generate` diff.
 - Login redirect: `window.location.href`, not `navigate()` (SPA race condition)

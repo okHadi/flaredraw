@@ -27,6 +27,44 @@ async function fetchAPI<T>(path: string, method = 'GET', body?: unknown): Promis
 
 const boardRev = (res: Response) => Number(res.headers.get('X-Board-Rev'))
 
+// ─── Images ───
+// The server keeps each image apart from the board content, so a save never sends it twice.
+
+/** Image address -> file. An image never changes, so it is loaded once per tab. */
+const images = new Map<string, BoardImage>()
+
+async function loadImage(address: string, id: string): Promise<BoardImage | null> {
+  const known = images.get(address)
+  if (known) return known
+  const res = await request(address).catch(() => null)
+  if (!res?.ok) return null // the board still opens, with an empty frame for this image
+  const dataURL = await res.text()
+  const image = { id, dataURL, mimeType: dataURL.slice(5, dataURL.search(/[;,]/)), created: Date.now() }
+  images.set(address, image)
+  return image
+}
+
+const imageAddress = (path: string, id: string) => `${path}/files/${encodeURIComponent(id)}`
+
+/** `path` is where the images of this board are: /drawings/<id> or /shares/<id> */
+async function withImages(path: string, content: DrawingContent): Promise<DrawingContent> {
+  const elements = content.elements as { isDeleted?: boolean; fileId?: string | null }[]
+  const ids = [...new Set(elements.flatMap((el) => (!el.isDeleted && el.fileId && !content.files?.[el.fileId] ? [el.fileId] : [])))]
+  const loaded = await Promise.all(ids.map((id) => loadImage(imageAddress(path, id), id)))
+  return { ...content, files: { ...content.files, ...Object.fromEntries(loaded.flatMap((image) => (image ? [[image.id, image]] : []))) } }
+}
+
+async function uploadImages(path: string, files: BoardImage[]) {
+  await Promise.all(
+    files.map(async (file) => {
+      const address = imageAddress(path, file.id)
+      const res = await request(address, { method: 'PUT', body: file.dataURL, headers: { 'Content-Type': 'text/plain' } })
+      if (!res.ok) throw await toError(res)
+      images.set(address, file)
+    }),
+  )
+}
+
 export const api = {
   drawings: {
     list: () => fetchAPI<{ drawings: BoardListItem[] }>('/drawings'),
@@ -36,14 +74,20 @@ export const api = {
     getContent: async (id: string): Promise<{ content: DrawingContent; rev: number }> => {
       const res = await request(`/drawings/${id}/content`)
       if (!res.ok) throw await toError(res)
-      return { content: await res.json(), rev: boardRev(res) }
+      return { content: await withImages(`/drawings/${id}`, await res.json()), rev: boardRev(res) }
     },
     /** Answers with the newer content instead when somebody else saved after `baseRev`. */
     saveContent: async (id: string, content: DrawingContent, baseRev: number): Promise<{ rev: number; size?: number; newer?: DrawingContent }> => {
-      const res = await request(`/drawings/${id}/content?baseRev=${baseRev}`, { method: 'PUT', body: JSON.stringify(content) })
-      if (res.status === 409) return { rev: boardRev(res), newer: await res.json() }
+      const path = `/drawings/${id}`
+      const files = Object.values(content.files) as BoardImage[]
+      await uploadImages(path, files.filter((file) => !images.has(imageAddress(path, file.id))))
+      const res = await request(`${path}/content?baseRev=${baseRev}`, { method: 'PUT', body: JSON.stringify({ ...content, files: {} }) })
+      if (res.status === 409) return { rev: boardRev(res), newer: await withImages(path, await res.json()) }
       if (!res.ok) throw await toError(res)
-      return res.json()
+      const saved = (await res.json()) as { rev: number; size: number; missingImages?: string[] }
+      // An undo can bring back an image that the server cleaned up long ago.
+      if (saved.missingImages) await uploadImages(path, files.filter((file) => saved.missingImages!.includes(file.id)))
+      return saved
     },
     updateTitle: (id: string, title: string) => fetchAPI(`/drawings/${id}`, 'PATCH', { title }),
     delete: (id: string) => fetchAPI(`/drawings/${id}`, 'DELETE'),
@@ -59,7 +103,7 @@ export const api = {
   versions: {
     list: (id: string, before?: number) =>
       fetchAPI<{ versions: BoardVersion[]; hasMore: boolean }>(`/drawings/${id}/versions${before === undefined ? '' : `?before=${before}`}`),
-    get: (id: string, rev: number) => fetchAPI<DrawingContent>(`/drawings/${id}/versions/${rev}`),
+    get: async (id: string, rev: number) => withImages(`/drawings/${id}`, await fetchAPI<DrawingContent>(`/drawings/${id}/versions/${rev}`)),
     save: (id: string, name: string) => fetchAPI(`/drawings/${id}/versions`, 'POST', { name }),
     restore: (id: string, rev: number) => fetchAPI(`/drawings/${id}/versions/${rev}/restore`, 'POST'),
   },
@@ -70,7 +114,7 @@ export const api = {
     delete: (id: string, commentId: string) => fetchAPI(`/drawings/${id}/comments/${commentId}`, 'DELETE'),
   },
   shares: {
-    getContent: (shareId: string) => fetchAPI<DrawingContent>(`/shares/${shareId}`),
+    getContent: async (shareId: string) => withImages(`/shares/${shareId}`, await fetchAPI<DrawingContent>(`/shares/${shareId}`)),
   },
   join: {
     status: () => fetchAPI<{ needsSetup: boolean }>('/join/status'),
@@ -165,6 +209,8 @@ export type Connection = { id: string; appName: string; createdAt: string; lastU
 
 /** `host` is null when the app runs on the user's own computer */
 export type ConnectRequest = { appName: string; host: string | null; email: string }
+
+type BoardImage = { id: string; mimeType: string; dataURL: string; created: number }
 
 export type DrawingContent = {
   type: string
