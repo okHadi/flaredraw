@@ -8,6 +8,7 @@ import { useBoardSync, type SaveStatus } from '@/client/hooks/useBoardSync'
 import { api, type BoardInfo, type BoardState, type DrawingContent } from '@/client/lib/api-client'
 import { useThemeContext } from '@/client/components/ThemeProvider'
 import { iconButton, muted, primaryButton, secondaryButton } from '@/client/lib/ui'
+import { BoardSize } from '@/client/components/BoardSize'
 import { Comments } from './Comments'
 import { HistoryPanel } from './HistoryPanel'
 import { ShareDialog } from './ShareDialog'
@@ -79,7 +80,7 @@ export function Board({ info, content, rev, onAccessLost }: {
     setTitle(state.title || 'Untitled')
     setCommentsRev(state.commentsRev)
   }, [])
-  const { handleChange, save, refresh, status, saveError } = useBoardSync({ drawingId, excalidraw, initialRev: rev, canEdit, onState, onAccessLost })
+  const { handleChange, save, refresh, status, saveError, size } = useBoardSync({ drawingId, excalidraw, initialRev: rev, initialSize: info.drawing.size ?? 0, canEdit, onState, onAccessLost })
 
   const initialData = useMemo(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -109,6 +110,7 @@ export function Board({ info, content, rev, onAccessLost }: {
           <h1 className="min-w-0 flex-1 truncate px-2 text-sm font-medium text-zinc-900 dark:text-zinc-100">{title}</h1>
         )}
         <div className="ml-auto flex shrink-0 items-center gap-2">
+          {info.me && <BoardSize bytes={size} className="mr-1 hidden text-xs sm:inline" />}
           {canEdit ? (
             <span className={`flex items-center gap-1.5 text-xs ${muted}`} role="status" title={saveError}>
               <span className={`h-2 w-2 rounded-full ${STATUS[status].color}`} />

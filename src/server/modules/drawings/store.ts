@@ -45,6 +45,7 @@ export async function createBoard(
     userId,
     title,
     r2Key,
+    size: bytes.byteLength,
     elementCount: countElements(scene.elements),
     lastModified: new Date().toISOString(),
     updatedBy: userId,
@@ -64,6 +65,7 @@ export async function listBoards(d1: D1Database, userId: string, limit = 500) {
       orgRole: drawings.orgRole,
       shareId: drawings.shareId,
       elementCount: drawings.elementCount,
+      size: drawings.size,
       lastModified: drawings.lastModified,
       createdAt: drawings.createdAt,
     })
@@ -118,7 +120,7 @@ export async function saveContent(
   d1: D1Database,
   drawing: Drawing,
   input: { json: string; elements: SceneElement[]; baseRev: number; userId: string },
-): Promise<{ rev: number; elementCount: number; lastModified: string } | null> {
+): Promise<{ rev: number; elementCount: number; size: number; lastModified: string } | null> {
   const { json, elements, baseRev, userId } = input
   if (drawing.rev !== baseRev) return null
   const bytes = encodeScene(json)
@@ -136,10 +138,10 @@ export async function saveContent(
       )
       .bind(bytes, drawing.id, baseRev),
     d1
-      .prepare('UPDATE drawings SET rev = rev + 1, element_count = ?1, last_modified = ?2, updated_by = ?3 WHERE id = ?4 AND rev = ?5')
-      .bind(elementCount, lastModified, userId, drawing.id, baseRev),
+      .prepare('UPDATE drawings SET rev = rev + 1, element_count = ?1, last_modified = ?2, updated_by = ?3, size = ?6 WHERE id = ?4 AND rev = ?5')
+      .bind(elementCount, lastModified, userId, drawing.id, baseRev, bytes.byteLength),
   ])
-  return updated.meta.changes ? { rev: baseRev + 1, elementCount, lastModified } : null
+  return updated.meta.changes ? { rev: baseRev + 1, elementCount, size: bytes.byteLength, lastModified } : null
 }
 
 /** Overwrite the whole board (API, MCP, restore) in a way that open tabs accept. */

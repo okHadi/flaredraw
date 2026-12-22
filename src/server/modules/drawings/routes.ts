@@ -67,7 +67,7 @@ drawingRoutes.get('/:id', async (c) => {
   const { drawing, role, user } = found
   return c.json({
     drawing: user
-      ? { id: drawing.id, userId: drawing.userId, title: drawing.title, isPublic: drawing.isPublic, orgRole: drawing.orgRole, shareId: drawing.shareId, elementCount: drawing.elementCount, lastModified: drawing.lastModified, createdAt: drawing.createdAt }
+      ? { id: drawing.id, userId: drawing.userId, title: drawing.title, isPublic: drawing.isPublic, orgRole: drawing.orgRole, shareId: drawing.shareId, elementCount: drawing.elementCount, size: drawing.size, lastModified: drawing.lastModified, createdAt: drawing.createdAt }
       : { id: drawing.id, title: drawing.title, isPublic: drawing.isPublic, lastModified: drawing.lastModified },
     role,
     me: user && { id: user.id, name: user.name },
@@ -79,7 +79,7 @@ drawingRoutes.get('/:id/state', async (c) => {
   const found = await board(c, 'viewer')
   if (!found) return denied(c)
   const { drawing, role } = found
-  return c.json({ rev: drawing.rev, commentsRev: atLeast(role, 'commenter') ? drawing.commentsRev : 0, role, title: drawing.title })
+  return c.json({ rev: drawing.rev, commentsRev: atLeast(role, 'commenter') ? drawing.commentsRev : 0, role, title: drawing.title, size: drawing.size })
 })
 
 drawingRoutes.patch('/:id', async (c) => {

@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { Globe, Settings, Trash2, Users } from 'lucide-react'
 import { api, type BoardListItem } from '@/client/lib/api-client'
 import { signOut, useSession } from '@/client/lib/auth'
+import { BoardSize } from '@/client/components/BoardSize'
 import { useThemeContext } from '@/client/components/ThemeProvider'
 import { errorMessage, errorText, formatDate, heading, muted, primaryButton, secondaryButton } from '@/client/lib/ui'
 
@@ -24,6 +25,7 @@ function BoardCard({ board, mine, onDelete }: { board: BoardListItem; mine: bool
         <Link to={`/draw/${board.id}`} className="outline-none after:absolute after:inset-0">{title}</Link>
       </h3>
       <p className={`mt-1 text-xs ${muted}`}>{formatDate(board.lastModified)}{!mine && `, by ${board.ownerName}`}</p>
+      <p className="mt-1 text-xs"><BoardSize bytes={board.size} /></p>
       {mine && (
         <div className={`mt-2 flex h-6 items-center justify-between text-xs ${muted}`}>
           <span className="flex items-center gap-3">

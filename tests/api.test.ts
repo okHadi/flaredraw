@@ -217,6 +217,25 @@ test('a deleted board can be brought back from history, with its images', async 
   assert.equal(now.files.img.dataURL, image.dataURL)
 })
 
+test('the size is known, and a deleted image frees its space', async () => {
+  const { id } = (await owner.call('POST', '/api/drawings', {})).body
+  const path = `/api/drawings/${id}`
+  const size = async () => {
+    const listed = (await owner.call('GET', '/api/drawings')).body.drawings.find((d: any) => d.id === id).size
+    assert.equal((await owner.call('GET', `${path}/state`)).body.size, listed)
+    return listed
+  }
+  const files = { img: { id: 'img', dataURL: 'A'.repeat(900_000) } }
+  const saved = await owner.call('PUT', `${path}/content?baseRev=0`, scene([rect('pic', 1, { fileId: 'img' })], { files }))
+  assert.equal(saved.body.size, await size())
+  assert.ok(saved.body.size > 900_000 && saved.body.size < 901_000)
+  const tooBig = await owner.call('PUT', `${path}/content?baseRev=1`, scene([rect('pic', 1, { fileId: 'img' })], { files: { img: 'A'.repeat(2_000_000) } }))
+  assert.equal(tooBig.status, 413)
+  await owner.call('PUT', `${path}/content`, scene([rect('small')], { files }))
+  assert.ok((await size()) < 1000)
+  await owner.call('DELETE', path)
+})
+
 test('a named version is kept, and one revision is stored once', async () => {
   const path = `/api/drawings/${boardId}/versions`
   const count = async () => (await owner.call('GET', path)).body.versions.length

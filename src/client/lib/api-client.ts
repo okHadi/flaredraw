@@ -39,7 +39,7 @@ export const api = {
       return { content: await res.json(), rev: boardRev(res) }
     },
     /** Answers with the newer content instead when somebody else saved after `baseRev`. */
-    saveContent: async (id: string, content: DrawingContent, baseRev: number): Promise<{ rev: number; newer?: DrawingContent }> => {
+    saveContent: async (id: string, content: DrawingContent, baseRev: number): Promise<{ rev: number; size?: number; newer?: DrawingContent }> => {
       const res = await request(`/drawings/${id}/content?baseRev=${baseRev}`, { method: 'PUT', body: JSON.stringify(content) })
       if (res.status === 409) return { rev: boardRev(res), newer: await res.json() }
       if (!res.ok) throw await toError(res)
@@ -99,17 +99,18 @@ export type BoardListItem = {
   isPublic: boolean | null
   orgRole: ShareRole | null
   elementCount: number | null
+  size: number
   lastModified: string | null
 }
 
 export type BoardInfo = {
-  drawing: { id: string; title: string | null; isPublic: boolean | null; lastModified: string | null }
+  drawing: { id: string; title: string | null; isPublic: boolean | null; lastModified: string | null; size?: number }
   role: BoardRole
   /** null for a visitor who opened a public link without an account */
   me: { id: string; name: string } | null
 }
 
-export type BoardState = { rev: number; commentsRev: number; role: BoardRole; title: string | null }
+export type BoardState = { rev: number; commentsRev: number; role: BoardRole; title: string | null; size: number }
 
 export type BoardAccess = {
   orgName: string

@@ -141,6 +141,8 @@ export const drawings = sqliteTable('drawings', {
   commentsRev: integer('comments_rev').notNull().default(0),
   updatedBy: text('updated_by'),
   lastVersionAt: text('last_version_at'),
+  /** Bytes of the stored content, set on every save. The limit is 2 MB. */
+  size: integer('size').notNull().default(0),
   createdAt: text('created_at').notNull().default(sql`(datetime('now'))`),
 })
 

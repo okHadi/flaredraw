@@ -35,6 +35,12 @@ export function makeScene(input: { elements?: unknown; appState?: Record<string,
   }
 }
 
+/** Images still on the board. Images of deleted elements would keep counting towards the 2 MB limit. */
+function usedFiles(elements: SceneElement[], files: Record<string, unknown> = {}) {
+  const used = new Set(elements.filter((el) => !el.isDeleted).map((el) => el.fileId))
+  return Object.fromEntries(Object.entries(files).filter(([id]) => used.has(id)))
+}
+
 export const countElements = (elements: SceneElement[]) => elements.filter((el) => !el.isDeleted).length
 
 /**
@@ -54,14 +60,13 @@ export function replaceScene(current: Scene, next: Scene, now = Date.now()): Sce
   for (const old of before.values()) {
     elements.push(old.isDeleted ? old : { ...old, isDeleted: true, version: (old.version ?? 0) + 1, versionNonce: nonce(), updated: now })
   }
-  return { ...next, elements }
+  return { ...next, elements, files: usedFiles(elements, next.files) }
 }
 
 /** What a viewer may see: no deleted elements, and no images that only deleted elements used. */
 export function visibleScene(scene: Scene): Scene {
   const elements = scene.elements.filter((el) => !el.isDeleted)
-  const used = new Set(elements.map((el) => el.fileId).filter(Boolean))
-  return { ...scene, elements, files: Object.fromEntries(Object.entries(scene.files ?? {}).filter(([id]) => used.has(id))) }
+  return { ...scene, elements, files: usedFiles(elements, scene.files) }
 }
 
 const MINUTE = 60_000

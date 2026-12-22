@@ -27,6 +27,7 @@ export function useBoardSync(options: {
   drawingId: string
   excalidraw: ExcalidrawImperativeAPI | null
   initialRev: number
+  initialSize: number
   canEdit: boolean
   onState: (state: BoardState) => void
   onAccessLost: (message: string) => void
@@ -34,6 +35,7 @@ export function useBoardSync(options: {
   const { drawingId, excalidraw, canEdit } = options
   const [status, setStatus] = useState<SaveStatus>('saved')
   const [saveError, setSaveError] = useState('')
+  const [size, setSize] = useState(options.initialSize)
 
   const latest = useRef(options)
   latest.current = options
@@ -103,7 +105,7 @@ export function useBoardSync(options: {
         const appState = excalidraw.getAppState()
         const elements = withoutOldDeleted(excalidraw.getSceneElementsIncludingDeleted())
         const files = excalidraw.getFiles()
-        const used = elements.flatMap((el) => ('fileId' in el && el.fileId && files[el.fileId] ? [el.fileId] : []))
+        const used = elements.flatMap((el) => (!el.isDeleted && 'fileId' in el && el.fileId && files[el.fileId] ? [el.fileId] : []))
         const result = await api.drawings.saveContent(
           drawingId,
           {
@@ -121,6 +123,7 @@ export function useBoardSync(options: {
           continue
         }
         rev.current = result.rev
+        if (result.size !== undefined) setSize(result.size)
         syncedKey.current = key
         syncedBackground.current = appState.viewBackgroundColor
         setSaveError('')
@@ -181,6 +184,7 @@ export function useBoardSync(options: {
         const state = await api.drawings.state(drawingId)
         if (stopped) return
         latest.current.onState(state)
+        if (state.rev >= rev.current) setSize(state.size)
         if (state.rev > rev.current && !running.current) {
           const { content, rev: newRev } = await api.drawings.getContent(drawingId)
           if (!stopped && !running.current && newRev > rev.current && applyRemote(content, newRev)) void save()
@@ -209,5 +213,5 @@ export function useBoardSync(options: {
     return () => window.removeEventListener('beforeunload', warn)
   }, [canEdit, status])
 
-  return { handleChange, save, refresh, status, saveError }
+  return { handleChange, save, refresh, status, saveError, size }
 }
